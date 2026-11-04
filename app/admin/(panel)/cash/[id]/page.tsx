@@ -8,7 +8,7 @@ import u from "@/components/admin/ui.module.css";
 import { requireAccess } from "@/lib/auth";
 import { getCashReport, getOpenSessionId, listCashSessions } from "@/lib/data/cash";
 import { getSettings } from "@/lib/data/catalog";
-import { collectedTotals } from "@/lib/domain/cash";
+import { collectedTotals, otherOutflows } from "@/lib/domain/cash";
 import { fmtDateTime, money } from "@/lib/format";
 import { allowed } from "@/lib/permissions";
 
@@ -64,6 +64,7 @@ export default async function CashSessionPage({ params }: PageProps<"/admin/cash
             {row("Total cobrado (todos los métodos)", money(col.total), true)}
           </div>
           <p className={u.hint} style={{ marginTop: 8 }}>El cuadre de la gaveta cuenta solo el efectivo; las transferencias y la tarjeta se verifican en el banco o el datáfono.</p>
+          {t.salidas_otros > 0 && <p className={u.hint} style={{ marginTop: 8 }}>En el turno también se pagaron <strong>{money(t.salidas_otros)}</strong> con transferencia u otros métodos ({otherOutflows(report.movements).map((o) => `${o.label} ${money(o.total)}`).join(" · ")}). No salieron del efectivo.</p>}
         </section>
         <section className={u.card}><h2>Movimientos del turno</h2><Timeline report={report} /></section>
         <section className={u.card}><h2>Producción por especialista</h2><ProductionTable rows={report.production} /></section>

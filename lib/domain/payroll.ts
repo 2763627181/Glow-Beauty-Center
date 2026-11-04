@@ -52,9 +52,25 @@ export function computePayroll(sales: SaleIn[], opts: PayrollOpts): Map<string, 
   return out;
 }
 
-/** Neto = sueldo base + comisión + propinas + bonos − descuentos. */
-export const netOf = (l: { base_salary: number; commission: number; tips: number; bonus: number; deductions: number }) =>
-  round2(l.base_salary + l.commission + l.tips + l.bonus - l.deductions);
+/**
+ * Retenciones de ley que paga la trabajadora sobre su salario: Seguro Familiar de Salud (SFS) y fondo de pensiones (AFP).
+ * Se calculan sobre el salario del período = sueldo base + comisión (las propinas y los bonos no entran) y se redondean al centavo.
+ */
+export const SFS_PCT = 3.04;
+export const AFP_PCT = 2.87;
+export type SocialInput = { base_salary: number; commission: number; sfsPct: number; afpPct: number; withhold: boolean };
+export function socialDeductions(o: SocialInput): { taxable: number; sfs: number; afp: number } {
+  const taxable = round2(o.base_salary + o.commission);
+  if (!o.withhold) return { taxable, sfs: 0, afp: 0 };
+  return { taxable, sfs: round2((taxable * o.sfsPct) / 100), afp: round2((taxable * o.afpPct) / 100) };
+}
+
+/** ¿Esta nómina lleva retenciones de SFS y AFP? (Las hechas antes de existir este descuento no.) */
+export const hasSocial = (run: { sfs_pct: number; afp_pct: number }) => run.sfs_pct > 0 || run.afp_pct > 0;
+
+/** Neto = sueldo base + comisión + propinas + bonos − descuentos − SFS − AFP. (Las nóminas anteriores no tienen SFS ni AFP: cuentan como 0.) */
+export const netOf = (l: { base_salary: number; commission: number; tips: number; bonus: number; deductions: number; sfs?: number; afp?: number }) =>
+  round2(l.base_salary + l.commission + l.tips + l.bonus - l.deductions - (l.sfs ?? 0) - (l.afp ?? 0));
 
 /* ───────────── Períodos y títulos ───────────── */
 const MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  allocatePayments, buildTimeline, cashDifference, cashEffect, categoriesFor, collectedTotals, changeOf, commissionFromSalonPct, countDenominations, expectedCash, needsDescription, needsEmployee,
-  parseCashReport, round2, salonPctFromCommission, splitChangeTip, splitProduction, suggestTenders,
+  allocatePayments, buildTimeline, cashDifference, cashEffect, categoriesFor, collectedTotals, changeOf, commissionFromSalonPct, countDenominations, expectedCash, MOVE_LABEL, needsDescription, needsEmployee,
+  OUT_CATEGORIES, OUT_GROUPS, otherOutflows, parseCashReport, round2, salonPctFromCommission, splitChangeTip, splitProduction, suggestTenders,
 } from "./cash.ts";
 
 const cash = (value: number, key: number | string = 1) => ({ key, isCash: true, value });
@@ -159,6 +159,62 @@ test("movimientos: categorías por tipo y qué exige cada una", () => {
   assert.ok(needsDescription("otro") && !needsDescription("gasto"));
 });
 
+test("salidas: préstamo, luz, agua, alquiler, internet e impuestos son salidas del negocio (sin pedir detalle ni especialista)", () => {
+  for (const c of ["prestamo", "luz", "agua", "alquiler", "internet", "impuestos"] as const) {
+    assert.ok(categoriesFor("salida").includes(c), c);
+    assert.ok(!categoriesFor("entrada").includes(c), c);
+    assert.ok(!needsEmployee(c) && !needsDescription(c), c);
+    assert.ok(MOVE_LABEL[c].length > 2, c);
+  }
+  assert.equal(MOVE_LABEL.prestamo, "Pago de préstamo");
+  // la lista agrupada trae cada categoría una sola vez y todas tienen nombre
+  assert.equal(new Set(OUT_CATEGORIES).size, OUT_CATEGORIES.length);
+  assert.deepEqual(OUT_GROUPS.map((g) => g.label), ["Personal", "Gastos del negocio", "Otros"]);
+  assert.ok(OUT_CATEGORIES.every((c) => MOVE_LABEL[c]));
+  assert.equal(OUT_CATEGORIES[0], "pago_especialista"); // lo de siempre sigue primero
+});
+
+test("salida pagada por transferencia: no toca el efectivo de la caja; la de efectivo sí", () => {
+  const mv = (o: Record<string, unknown>) => ({ id: "m", at: "2026-11-04T14:00:00Z", kind: "salida" as const, category: "prestamo" as const, amount: 50000, description: null, method: "transferencia", method_label: "Transferencia", is_cash: false, employee_id: null, employee_name: null, by: null, voided_at: null, void_reason: null, ...o });
+  const row = (m: ReturnType<typeof mv>) => ({ key: `m-${m.id}`, at: m.at, type: "movimiento" as const, movement: m });
+  assert.equal(cashEffect(row(mv({}))), 0);
+  assert.equal(cashEffect(row(mv({ method: "efectivo", method_label: "Efectivo", is_cash: true, amount: 1200 }))), -1200);
+  assert.equal(cashEffect(row(mv({ method: "efectivo", method_label: "Efectivo", is_cash: true, kind: "entrada", category: "aporte", amount: 200 }))), 200);
+  assert.equal(cashEffect(row(mv({ voided_at: "2026-11-04T15:00:00Z" }))), 0);
+});
+
+test("salidas pagadas aparte: se suman por método y no cuentan las anuladas ni las de efectivo", () => {
+  const mv = (o: Record<string, unknown>) => ({ kind: "salida" as const, amount: 100, is_cash: false, method: "transferencia", method_label: "Transferencia", voided_at: null, ...o });
+  const out = otherOutflows([
+    mv({ amount: 50000 }), mv({ amount: 4500.5 }), mv({ amount: 999, voided_at: "2026-11-04T15:00:00Z" }),
+    mv({ amount: 300, is_cash: true, method: "efectivo", method_label: "Efectivo" }), mv({ amount: 70, method: "tarjeta", method_label: "Tarjeta" }),
+    mv({ kind: "entrada", amount: 5, is_cash: true, method: "efectivo", method_label: "Efectivo" }),
+  ]);
+  assert.deepEqual(out, [{ method: "transferencia", label: "Transferencia", total: 54500.5 }, { method: "tarjeta", label: "Tarjeta", total: 70 }]);
+  assert.deepEqual(otherOutflows([]), []);
+  assert.equal(otherOutflows([mv({ amount: 0.1 }), mv({ amount: 0.2 })])[0].total, 0.3);
+});
+
+test("reporte: un cierre guardado antes de las salidas con método se lee como efectivo", () => {
+  const old = parseCashReport({
+    session: { id: "s1", number: "CAJA-0009", opened_at: "2026-10-14T12:00:00Z", opening_amount: 1000 },
+    totals: { opening: 1000, cash_in: 0, cash_refunds: 0, entradas: 0, salidas: 300, expected: 700 },
+    movements: [{ id: "m1", at: "2026-10-14T13:00:00Z", kind: "salida", category: "compra", amount: "300.00" }],
+  });
+  assert.equal(old.totals.salidas_otros, 0);
+  assert.equal(old.movements[0].method, "efectivo");
+  assert.equal(old.movements[0].is_cash, true);
+  assert.equal(old.movements[0].method_label, "Efectivo");
+  const nuevo = parseCashReport({
+    session: { id: "s2", number: "CAJA-0040", opened_at: "2026-11-04T12:00:00Z", opening_amount: 1000 },
+    totals: { opening: 1000, cash_in: 0, cash_refunds: 0, entradas: 0, salidas: 0, salidas_otros: "50000.00", expected: 1000 },
+    movements: [{ id: "m2", at: "2026-11-04T13:00:00Z", kind: "salida", category: "prestamo", amount: 50000, method: "transferencia", method_label: "Transferencia", is_cash: false }],
+  });
+  assert.equal(nuevo.totals.salidas_otros, 50000);
+  assert.equal(nuevo.movements[0].is_cash, false);
+  assert.equal(expectedCash(nuevo.totals), 1000); // la transferencia no baja la caja
+});
+
 test("reporte: convierte lo que manda la base en números y listas seguras", () => {
   const r = parseCashReport({
     session: { id: "s1", number: "CAJA-0001", opened_at: "2026-10-08T12:00:00Z", opening_amount: "1000.00", counted_cash: null },
@@ -192,8 +248,8 @@ test("línea de tiempo: cobros, reembolsos y movimientos juntos, lo más recient
       pay("b", { paid_at: "2026-10-08T15:00:00Z", method: "tarjeta", is_cash: false, amount: 800 }),
       pay("c", { paid_at: "2026-10-07T20:00:00Z", status: "reembolsado", refunded_at: "2026-10-08T16:00:00Z", paid_in_turn: false, refunded_in_turn: true, amount: 300 }),
     ],
-    movements: [{ id: "m1", at: "2026-10-08T14:30:00Z", kind: "salida", category: "compra", amount: 50, description: null, employee_id: null, employee_name: null, by: null, voided_at: null, void_reason: null },
-      { id: "m2", at: "2026-10-08T14:45:00Z", kind: "salida", category: "gasto", amount: 70, description: null, employee_id: null, employee_name: null, by: null, voided_at: "2026-10-08T14:50:00Z", void_reason: "error" }],
+    movements: [{ id: "m1", at: "2026-10-08T14:30:00Z", kind: "salida", category: "compra", amount: 50, description: null, method: "efectivo", method_label: "Efectivo", is_cash: true, employee_id: null, employee_name: null, by: null, voided_at: null, void_reason: null },
+      { id: "m2", at: "2026-10-08T14:45:00Z", kind: "salida", category: "gasto", amount: 70, description: null, method: "efectivo", method_label: "Efectivo", is_cash: true, employee_id: null, employee_name: null, by: null, voided_at: "2026-10-08T14:50:00Z", void_reason: "error" }],
   });
   assert.deepEqual(t.map((x) => x.key), ["r-c", "c-b", "m-m2", "m-m1", "c-a"]);
   assert.deepEqual(t.map(cashEffect), [-300, 0, 0, -50, 100]);

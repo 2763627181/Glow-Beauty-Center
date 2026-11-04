@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 import { Button } from "@/components/ui/Button";
 import { createPayroll } from "@/lib/actions/admin/payroll";
-import { defaultTitle, periodLabel, suggestPeriods } from "@/lib/domain/payroll";
+import { AFP_PCT, defaultTitle, periodLabel, SFS_PCT, suggestPeriods } from "@/lib/domain/payroll";
 import { Alert } from "../primitives";
 import { Modal } from "../overlay";
 import u from "../ui.module.css";
@@ -72,7 +72,7 @@ export function NewPayroll({ today }: { today: string }) {
           </label>
           <div className={`${u.field} ${u.span2}`}><label htmlFor="pr-notes">Notas (opcional)</label>
             <textarea id="pr-notes" maxLength={300} value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
-          <p className={`${u.hint} ${u.span2}`}>Se crea un volante por cada especialista activa con su comisión, propinas y sueldo base. Después podrás ajustar bonos y descuentos antes de pagar.</p>
+          <p className={`${u.hint} ${u.span2}`}>Se crea un volante por cada especialista activa con su comisión, propinas y sueldo base. A quienes cotizan se les descuenta el seguro de salud (SFS {SFS_PCT} %) y el AFP ({AFP_PCT} %) del sueldo base más la comisión, y el neto ya sale sin esos descuentos. Después podrás ajustar bonos y descuentos antes de pagar.</p>
           {err && <div className={u.span2}><Alert>{err}</Alert></div>}
           <div className={u.span2}><Button block onClick={submit} disabled={pending || !from || !to || title.trim().length < 2}>{pending ? "Calculando…" : "Crear nómina"}</Button></div>
         </div>

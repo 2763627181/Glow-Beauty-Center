@@ -9,8 +9,8 @@ import { createClient } from "@/lib/supabase/server";
 import type { ActionResult } from "./appointments";
 
 /**
- * Caja: abrir y cerrar el turno, registrar entradas y salidas de efectivo, anular movimientos y reabrir un cierre.
- * Los permisos y las reglas (una sola caja abierta, una salida no puede ser mayor al efectivo que hay, la nota obligatoria si hay
+ * Caja: abrir y cerrar el turno, registrar entradas de efectivo y salidas de dinero (en efectivo o por transferencia), anular movimientos y reabrir un cierre.
+ * Los permisos y las reglas (una sola caja abierta, una salida en efectivo no puede ser mayor al efectivo que hay, la nota obligatoria si hay
  * diferencia…) las impone la base de datos; aquí solo se validan los datos y se traducen los errores.
  */
 const fail = (m?: string | null): { ok: false; error: string } => ({ ok: false, error: friendlyError(m) });
@@ -40,10 +40,12 @@ export async function closeCash(input: { counted: number; note?: string }): Prom
 
 const movement = z.object({
   kind: z.enum(["entrada", "salida"]),
-  category: z.enum(["pago_especialista", "propina", "compra", "gasto", "retiro", "aporte", "otro"]),
+  category: z.enum(["pago_especialista", "propina", "prestamo", "luz", "agua", "alquiler", "internet", "impuestos", "compra", "gasto", "retiro", "aporte", "otro"]),
   amount: money("El monto").refine((v) => v > 0, "Escribe un monto mayor a 0"),
   description: z.string().trim().max(200, "El detalle es demasiado largo (máximo 200 letras)").optional(),
   employeeId: z.uuid().nullish(),
+  /** Cómo se pagó (clave del método de pago). Sin decirlo, es efectivo. */
+  method: z.string().trim().min(1, "Elige cómo se pagó.").max(40).optional(),
 });
 export type CashMovementInput = z.input<typeof movement>;
 
@@ -53,6 +55,7 @@ export async function addCashMovement(input: CashMovementInput): Promise<ActionR
   if (!p.success) return { ok: false, error: p.error.issues[0].message };
   const { data, error } = await (await createClient()).rpc("add_cash_movement", {
     p_kind: p.data.kind, p_category: p.data.category, p_amount: round2(p.data.amount), p_description: p.data.description || null, p_employee: p.data.employeeId ?? null,
+    p_method: p.data.method ?? "efectivo",
   });
   if (error) return fail(error.message);
   refresh();

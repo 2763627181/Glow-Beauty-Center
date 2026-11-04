@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { computePayroll, defaultTitle, netOf, periodLabel, suggestPeriods } from "./payroll.ts";
+import { AFP_PCT, computePayroll, defaultTitle, hasSocial, netOf, periodLabel, SFS_PCT, socialDeductions, suggestPeriods } from "./payroll.ts";
 import type { SaleIn } from "./reports.ts";
 
 const item = (employee_id: string | null, total: number, commission_pct: number | null = null, description = "Servicio") =>
@@ -68,6 +68,38 @@ test("redondea a centavos sin acumular error", () => {
 
 test("neto = base + comisión + propinas + bonos − descuentos", () => {
   assert.equal(netOf({ base_salary: 5000, commission: 3200.5, tips: 800, bonus: 500, deductions: 1000.25 }), 8500.25);
+});
+
+test("SFS y AFP: los porcentajes de ley son 3.04 % y 2.87 %", () => {
+  assert.equal(SFS_PCT, 3.04);
+  assert.equal(AFP_PCT, 2.87);
+});
+
+test("SFS y AFP: quincena de 7,000 → 212.80 de seguro de salud y 200.90 de AFP", () => {
+  const s = socialDeductions({ base_salary: 7000, commission: 0, sfsPct: SFS_PCT, afpPct: AFP_PCT, withhold: true });
+  assert.deepEqual(s, { taxable: 7000, sfs: 212.8, afp: 200.9 });
+  assert.equal(netOf({ base_salary: 7000, commission: 0, tips: 0, bonus: 0, deductions: 0, sfs: s.sfs, afp: s.afp }), 6586.3); // 7,000 − 413.70
+});
+
+test("SFS y AFP: se calculan sobre sueldo base + comisión (sin propinas ni bonos) y se redondean al centavo", () => {
+  const s = socialDeductions({ base_salary: 7000, commission: 1234.56, sfsPct: SFS_PCT, afpPct: AFP_PCT, withhold: true });
+  assert.equal(s.taxable, 8234.56);
+  assert.equal(s.sfs, 250.33); // 8234.56 × 3.04 % = 250.330624
+  assert.equal(s.afp, 236.33); // 8234.56 × 2.87 % = 236.331872
+  // las propinas y los bonos no cambian la base: el neto los suma sin pagar SFS ni AFP sobre ellos
+  assert.equal(netOf({ base_salary: 7000, commission: 1234.56, tips: 300, bonus: 500, deductions: 0, sfs: s.sfs, afp: s.afp }), 8547.9); // 8234.56 + 300 + 500 − 250.33 − 236.33
+});
+
+test("SFS y AFP: a quien no cotiza no se le descuenta nada, y una nómina vieja (0 %) tampoco", () => {
+  assert.deepEqual(socialDeductions({ base_salary: 7000, commission: 500, sfsPct: SFS_PCT, afpPct: AFP_PCT, withhold: false }), { taxable: 7500, sfs: 0, afp: 0 });
+  assert.deepEqual(socialDeductions({ base_salary: 7000, commission: 0, sfsPct: 0, afpPct: 0, withhold: true }), { taxable: 7000, sfs: 0, afp: 0 });
+  assert.deepEqual(socialDeductions({ base_salary: 0, commission: 0, sfsPct: SFS_PCT, afpPct: AFP_PCT, withhold: true }), { taxable: 0, sfs: 0, afp: 0 });
+});
+
+test("SFS y AFP: solo las nóminas con porcentajes los muestran (las anteriores se ven como siempre)", () => {
+  assert.equal(hasSocial({ sfs_pct: 3.04, afp_pct: 2.87 }), true);
+  assert.equal(hasSocial({ sfs_pct: 0, afp_pct: 0 }), false);
+  assert.equal(netOf({ base_salary: 100, commission: 0, tips: 0, bonus: 0, deductions: 0 }), 100); // sin sfs/afp cuentan como 0
 });
 
 test("períodos sugeridos: quincena anterior según el día del mes", () => {

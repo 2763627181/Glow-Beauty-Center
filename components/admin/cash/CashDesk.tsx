@@ -7,7 +7,7 @@ import { voidCashMovement } from "@/lib/actions/admin/cash";
 import type { CashSessionRow, LooseCash, OwedSale } from "@/lib/data/cash";
 import type { ApptRow } from "@/lib/data/appointments";
 import { apptTotal } from "@/lib/data/appointment-math";
-import { collectedTotals, MOVE_LABEL, type CashMovement, type CashPayment, type CashReport, type ProductionRow } from "@/lib/domain/cash";
+import { collectedTotals, MOVE_LABEL, otherOutflows, type CashMovement, type CashPayment, type CashReport, type ProductionRow } from "@/lib/domain/cash";
 import { serviceNames } from "@/lib/domain/serviceLines";
 import { fmtDate, fmtDateTime, fmtTime, money } from "@/lib/format";
 import { useAdmin, useCan } from "../AdminContext";
@@ -31,7 +31,7 @@ type Dialog =
   | { type: "pay"; appt: ApptRow } | { type: "salepay"; sale: OwedSale }
   | { type: "void"; movement: CashMovement } | { type: "method"; payment: CashPayment };
 
-/** La caja: abrir y cerrar el turno, cobrar lo pendiente, registrar entradas y salidas de efectivo y ver la producción de cada especialista. */
+/** La caja: abrir y cerrar el turno, cobrar lo pendiente, registrar entradas de efectivo y salidas de dinero (efectivo o transferencia) y ver la producción de cada especialista. */
 export function CashDesk({ report, queue, sessions, loose }: { report: CashReport | null; queue: { appointments: ApptRow[]; sales: OwedSale[] }; sessions: CashSessionRow[]; loose: LooseCash }) {
   const { cash } = useAdmin();
   const canManage = useCan("manageCash");
@@ -43,6 +43,7 @@ export function CashDesk({ report, queue, sessions, loose }: { report: CashRepor
   const t = report?.totals;
   const col = report ? collectedTotals(report.methods) : null;
   const aside = col?.nonCash ?? 0;
+  const paidAside = report ? otherOutflows(report.movements) : [];
 
   return (
     <div className={c.stack}>
@@ -58,7 +59,7 @@ export function CashDesk({ report, queue, sessions, loose }: { report: CashRepor
         <div className={u.rowActions}>
           <QuickSale />
           {canManage && report && <>
-            <Button size="sm" variant="secondary" onClick={() => setModal({ type: "move", kind: "salida" })}>Salida de efectivo</Button>
+            <Button size="sm" variant="secondary" onClick={() => setModal({ type: "move", kind: "salida" })}>Salida de dinero</Button>
             <Button size="sm" variant="secondary" onClick={() => setModal({ type: "move", kind: "entrada" })}>Entrada de efectivo</Button>
             <Button size="sm" variant="danger" onClick={() => setModal({ type: "close" })}>Cerrar caja</Button>
           </>}
@@ -85,7 +86,8 @@ export function CashDesk({ report, queue, sessions, loose }: { report: CashRepor
         <div className={u.kpis}>
           <div className={`${u.card} ${u.stat}`}><span>Fondo inicial</span><strong>{money(t.opening)}</strong></div>
           <div className={`${u.card} ${u.stat}`}><span>Efectivo cobrado</span><strong>{money(t.cash_in)}</strong><small>{t.cash_refunds > 0 ? `Reembolsado ${money(t.cash_refunds)}` : "El vuelto ya está descontado"}</small></div>
-          <div className={`${u.card} ${u.stat}`}><span>Salidas</span><strong>{money(t.salidas)}</strong></div>
+          <div className={`${u.card} ${u.stat}`}><span>Salidas de efectivo</span><strong>{money(t.salidas)}</strong></div>
+          {t.salidas_otros > 0 && <div className={`${u.card} ${u.stat}`}><span>Salidas pagadas aparte</span><strong>{money(t.salidas_otros)}</strong><small>{paidAside.map((o) => `${o.label} ${money(o.total)}`).join(" · ")} · no bajan el efectivo</small></div>}
           <div className={`${u.card} ${u.stat}`}><span>Entradas</span><strong>{money(t.entradas)}</strong></div>
           <div className={`${u.card} ${u.stat} ${c.expected}`}><span>Efectivo que debe haber</span><strong>{money(t.expected)}</strong></div>
           <div className={`${u.card} ${u.stat}`}><span>Transferencias y tarjeta</span><strong>{money(aside)}</strong><small>{col!.lines.filter((l) => !l.is_cash && l.net !== 0).map((l) => `${l.label} ${money(l.net)}`).join(" · ") || "Cobrado aparte; solo se registra"}</small></div>
@@ -161,7 +163,7 @@ export function CashDesk({ report, queue, sessions, loose }: { report: CashRepor
       {modal?.type === "method" && <ChangeMethodModal payment={modal.payment} who={modal.payment.client} onClose={close} />}
       {modal?.type === "void" && (
         <ReasonModal title="Anular movimiento" confirmLabel="Anular movimiento" danger doneMessage="Movimiento anulado" onClose={close}
-          text={`Se anula ${MOVE_LABEL[modal.movement.category].toLowerCase()} por ${money(modal.movement.amount)} y ${modal.movement.kind === "salida" ? "el dinero vuelve" : "el dinero sale"} de la caja. Queda en Auditoría y no se puede deshacer.`}
+          text={`Se anula ${MOVE_LABEL[modal.movement.category].toLowerCase()} por ${money(modal.movement.amount)}${modal.movement.kind === "salida" && !modal.movement.is_cash ? `. Como se pagó con ${modal.movement.method_label.toLowerCase()}, el efectivo de la caja no cambia` : ` y ${modal.movement.kind === "salida" ? "el dinero vuelve" : "el dinero sale"} de la caja`}. Queda en Auditoría y no se puede deshacer.`}
           run={(reason) => voidCashMovement(modal.movement.id, reason)} />
       )}
     </div>

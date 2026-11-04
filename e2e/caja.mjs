@@ -210,10 +210,10 @@ try {
     await expectKpi("Tarjeta y transferencia", 1800);
   });
 
-  section("Salidas y entradas de efectivo");
+  section("Salidas de dinero (efectivo o transferencia) y entradas de efectivo");
   await step("Salida «Compra» de 300 baja la caja; una salida mayor al efectivo se rechaza", async () => {
-    await page.getByRole("button", { name: "Salida de efectivo" }).click();
-    const d = page.getByRole("dialog", { name: "Salida de efectivo" });
+    await page.getByRole("button", { name: "Salida de dinero" }).click();
+    const d = page.getByRole("dialog", { name: "Salida de dinero" });
     await d.locator("#mv-cat").selectOption("compra");
     await type(d.locator("#mv-amount"), 300);
     await type(d.locator("#mv-desc"), "E2E esponjas");
@@ -221,14 +221,37 @@ try {
     await d.getByRole("button", { name: "Registrar salida" }).click();
     await expectVisible(toast("Salida de RD$ 300 registrada"), "toast", 10000);
     await expectKpi("Efectivo que debe haber", 6700);
-    await page.getByRole("button", { name: "Salida de efectivo" }).click();
-    const d2 = page.getByRole("dialog", { name: "Salida de efectivo" });
+    await page.getByRole("button", { name: "Salida de dinero" }).click();
+    const d2 = page.getByRole("dialog", { name: "Salida de dinero" });
     await d2.locator("#mv-cat").selectOption("retiro");
     await type(d2.locator("#mv-amount"), 99999);
     await d2.getByRole("button", { name: "Registrar salida" }).click();
     await expectVisible(d2.getByText(/En la caja solo hay RD\$ 6,700/), "rechazo por falta de efectivo");
     await page.keyboard.press("Escape");
-    await expectKpi("Salidas", 300);
+    await expectKpi("Salidas de efectivo", 300);
+  });
+
+  await step("Salida por transferencia: un préstamo de RD$ 50,000 se anota, es mucho más que el efectivo y NO baja la caja", async () => {
+    await page.getByRole("button", { name: "Salida de dinero" }).click();
+    const d = page.getByRole("dialog", { name: "Salida de dinero" });
+    await d.locator("#mv-cat").selectOption("prestamo");
+    await d.locator("#mv-method").selectOption("transferencia");
+    await expectVisible(d.getByText(/no baja el efectivo de la caja/), "aviso de que no baja el efectivo");
+    await type(d.locator("#mv-amount"), 50000);
+    await type(d.locator("#mv-desc"), "E2E cuota del préstamo");
+    await expectVisible(d.getByText(/No cambia el efectivo de la caja/), "vista previa: el efectivo no cambia");
+    const v = await axeViolations(page);
+    assert(v.length === 0, "Salida de dinero: " + v.join(" || "));
+    await d.getByRole("button", { name: "Registrar salida" }).click();
+    await expectVisible(toast("Salida de RD$ 50,000 registrada"), "toast", 10000);
+    await expectKpi("Efectivo que debe haber", 6700);
+    await expectKpi("Salidas pagadas aparte", 50000);
+    await expectKpi("Salidas de efectivo", 300);
+    const row = page.getByRole("region", { name: "Tabla de movimientos del turno" }).locator("tr", { hasText: "E2E cuota del préstamo" });
+    const txt = (await row.innerText()).replace(/\s+/g, " ");
+    assert(txt.includes("Pago de préstamo") && txt.includes("Transferencia") && txt.includes("RD$ 50,000") && txt.includes("no sale del efectivo de la caja"), txt);
+    const [m] = await q(`select method, category, amount::float a from cash_movements where description = 'E2E cuota del préstamo'`);
+    assert(m.method === "transferencia" && m.category === "prestamo" && m.a === 50000, JSON.stringify(m));
   });
 
   await step("Producción: la especialista que paga 15 % produjo 600 → paga 90 al salón y se queda 510; se le paga desde la caja", async () => {
@@ -238,7 +261,7 @@ try {
     const t = await row.innerText();
     assert(t.includes("RD$ 600") && t.includes("RD$ 90") && t.includes("15%") && t.includes("RD$ 510"), `fila de producción: ${t.replace(/\s+/g, " ")}`);
     await row.getByRole("button", { name: "Pagar a E2E Caja Mani desde la caja" }).click();
-    const d = page.getByRole("dialog", { name: "Salida de efectivo" });
+    const d = page.getByRole("dialog", { name: "Salida de dinero" });
     assert((await d.locator("#mv-cat").inputValue()) === "pago_especialista", "la categoría viene elegida");
     assert((await d.locator("#mv-amount").inputValue()) === "510", "el monto viene con lo que le falta por recibir");
     assert((await d.locator("#mv-emp").inputValue()) === EMP.id, "la especialista viene elegida");
@@ -340,6 +363,8 @@ try {
     const d = page.getByRole("dialog", { name: "Cerrar caja" });
     await expectVisible(d.getByText("Efectivo que debería haber"), "resumen de cierre");
     assert((await d.innerText()).includes("RD$ 6,690"), "el cierre debe esperar RD$ 6,690");
+    const cierreTxt = await d.innerText();
+    assert(cierreTxt.includes("RD$ 50,000") && cierreTxt.includes("con transferencia u otros métodos"), "el cierre avisa lo pagado por transferencia (no sale del efectivo)");
     await type(d.locator("#cc-counted"), 6670);
     await expectVisible(d.getByText("Faltan RD$ 20 en la caja."), "faltante de 20");
     await d.getByRole("button", { name: "Cerrar caja" }).click();
@@ -357,7 +382,7 @@ try {
     const v = await axeViolations(page);
     assert(v.length === 0, v.join(" || "));
     const body = await page.locator("main, body").first().innerText();
-    for (const t of ["E2E Caja Mani", "Cobrado aparte", "Efectivo", "E2E esponjas", "AUT-9"]) assert(body.includes(t), `el reporte debe mostrar «${t}»`);
+    for (const t of ["E2E Caja Mani", "Cobrado aparte", "Efectivo", "E2E esponjas", "AUT-9", "Pago de préstamo", "No salieron del efectivo"]) assert(body.includes(t), `el reporte debe mostrar «${t}»`);
     assert(body.includes("Recibido RD$ 2,000 · vuelto RD$ 300"), "el reporte muestra lo recibido y el vuelto");
   });
 
@@ -373,6 +398,9 @@ try {
     for (const n of ["Resumen", "Cuadre", "Por método", "Cobros", "Producción"]) assert(names.includes(n), `falta la hoja «${n}» (hay ${names.join(", ")})`);
     const txt = wb.getWorksheet("Cuadre").getSheetValues().flat().join(" ");
     assert(txt.includes("Efectivo contado"), "la hoja Cuadre trae lo contado");
+    assert(txt.includes("Salidas pagadas con transferencia"), "la hoja Cuadre trae las salidas pagadas por transferencia");
+    const mv = wb.getWorksheet("Entradas y salidas").getSheetValues().flat().join(" ");
+    assert(mv.includes("Pago de préstamo") && mv.includes("Transferencia"), "la hoja de entradas y salidas trae el préstamo y cómo se pagó");
   });
 
   await step("Con la caja cerrada: aparece en «Cierres anteriores» y el efectivo vuelve a pedir abrir caja", async () => {

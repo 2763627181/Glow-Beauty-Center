@@ -24,7 +24,7 @@ function useStaffLabel() {
 export function Timeline({ report, onVoid, onChangeMethod }: { report: Pick<CashReport, "payments" | "movements">; onVoid?: (m: CashMovement) => void; onChangeMethod?: (p: CashPayment) => void }) {
   const rows = buildTimeline(report);
   const who = useStaffLabel();
-  if (!rows.length) return <EmptyState title="Sin movimientos todavía" text="Aquí aparecen los cobros, reembolsos y las entradas y salidas de efectivo." />;
+  if (!rows.length) return <EmptyState title="Sin movimientos todavía" text="Aquí aparecen los cobros, reembolsos y las entradas y salidas de dinero." />;
   return (
     <div className={u.tableWrap} role="region" aria-label="Tabla de movimientos del turno" tabIndex={0}>
       <table className={`${u.table} ${u.stack}`}>
@@ -44,10 +44,11 @@ function TimelineLine({ row, onVoid, onChangeMethod, who }: { row: TimelineRow; 
     return (
       <tr>
         <td data-label="Hora">{stamp(row.at)}</td>
-        <td data-label="Concepto"><span className={`${c.tag} ${m.kind === "entrada" ? c.tagIn : c.tagOut}`}>{m.kind === "entrada" ? "Entrada" : "Salida"}</span> <span className={m.voided_at ? c.struck : undefined}>{MOVE_LABEL[m.category]}</span></td>
+        <td data-label="Concepto"><span className={`${c.tag} ${m.kind === "entrada" ? c.tagIn : c.tagOut}`}>{m.kind === "entrada" ? "Entrada" : "Salida"}</span> <span className={m.voided_at ? c.struck : undefined}>{MOVE_LABEL[m.category]}</span>{!m.is_cash && <> <span className={c.tag}>{m.method_label}</span></>}</td>
         <td data-label="Detalle">
           <span className={m.voided_at ? c.struck : undefined}>{[who(m.employee_id, m.employee_name), m.description].filter(Boolean).join(" · ") || "—"}</span>
           {m.by && <small className={`${c.muted} ${u.hint}`}> · {m.by}</small>}
+          {!m.is_cash && !m.voided_at && <div className={u.hint}>Pagado con {m.method_label.toLowerCase()}: no sale del efectivo de la caja</div>}
           {m.voided_at && <div className={u.hint}>Anulado: {m.void_reason}</div>}
         </td>
         <td data-label="Monto" className={`${u.num} ${m.voided_at ? c.struck : ""}`}>{money(m.amount)}</td>

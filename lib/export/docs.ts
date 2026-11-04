@@ -7,10 +7,10 @@ import { groupLines } from "../domain/serviceLines.ts";
 import type { ApptRow } from "../data/appointments.ts";
 import type { PayrollLine, PayrollRun } from "../data/payroll.ts";
 import { apptSubtotal, apptTotal } from "../data/appointment-math.ts";
-import { buildTimeline, changeOf, collectedTotals, MOVE_LABEL, splitProduction, type CashReport, type TimelineRow } from "../domain/cash.ts";
+import { buildTimeline, changeOf, collectedTotals, MOVE_LABEL, otherOutflows, splitProduction, type CashReport, type TimelineRow } from "../domain/cash.ts";
 import { periodLabel as maniPeriodLabel, type ManiSummary, type Period } from "../domain/manicurists.ts";
 import { staffLabel } from "../domain/staffLabel.ts";
-import { periodLabel } from "../domain/payroll.ts";
+import { hasSocial, periodLabel } from "../domain/payroll.ts";
 import { summarize, type ApptIn, type Row, type SaleIn, type SummaryOpts } from "../domain/reports.ts";
 import { SOURCE_LABEL, STATUS_META } from "../domain/status.ts";
 import { duration, fmtDate, fmtTime } from "../format.ts";
@@ -352,6 +352,7 @@ function payrollFilters(run: PayrollRun): [string, string][] {
     ["Ventas incluidas", run.only_paid ? "Solo las cobradas por completo (sin reembolsadas)" : "Cobradas y pendientes (sin reembolsadas)"],
     ["Propinas", run.include_tips ? "Incluidas (se reparten entre quienes atendieron cada venta)" : "No incluidas"],
   ];
+  if (hasSocial(run)) f.push(["Retenciones de ley", `SFS ${run.sfs_pct} % y AFP ${run.afp_pct} % sobre el sueldo base más la comisión (sin propinas ni bonos)`]);
   if (run.notes) f.push(["Notas", run.notes]);
   return f;
 }
@@ -366,8 +367,9 @@ const detailCols = (withEmployee: boolean): Col[] => [
 export function payrollDoc(run: PayrollRun, lines: PayrollLine[], ctx: Ctx): ExportDoc {
   const sum = (pick: (l: PayrollLine) => number) => round2(lines.reduce((t, l) => t + pick(l), 0));
   const state = run.status === "pagada" ? "Pagada" : "Borrador";
+  const social = hasSocial(run); // las nóminas hechas antes del descuento de SFS y AFP salen como siempre
   const rows: R[] = lines.map((l) => ({
-    emp: l.employee_name, serv: l.services_count, ventas: l.sales_total, com: l.commission, prop: l.tips, base: l.base_salary, bonos: l.bonus, desc: l.deductions, neto: l.net, notas: l.notes ?? "",
+    emp: l.employee_name, serv: l.services_count, ventas: l.sales_total, com: l.commission, prop: l.tips, base: l.base_salary, bonos: l.bonus, desc: l.deductions, sfs: l.sfs, afp: l.afp, neto: l.net, notas: l.notes ?? "",
   }));
   const detail: R[] = lines.flatMap((l) => l.detail.map((d) => ({ emp: l.employee_name, fecha: d.date, venta: d.sale, serv: d.description, total: d.total, pct: d.pct / 100, com: d.commission })));
   return {
@@ -378,14 +380,17 @@ export function payrollDoc(run: PayrollRun, lines: PayrollLine[], ctx: Ctx): Exp
       { label: "Ventas del período", value: sum((l) => l.sales_total), kind: "money" }, { label: "Comisiones", value: sum((l) => l.commission), kind: "money" },
       { label: "Propinas", value: sum((l) => l.tips), kind: "money" }, { label: "Sueldos base", value: sum((l) => l.base_salary), kind: "money" },
       { label: "Bonos", value: sum((l) => l.bonus), kind: "money" }, { label: "Descuentos", value: sum((l) => l.deductions), kind: "money" },
+      ...(social ? [{ label: "SFS retenido", value: sum((l) => l.sfs), kind: "money" as const }, { label: "AFP retenido", value: sum((l) => l.afp), kind: "money" as const }] : []),
     ],
     sections: [
       {
-        name: "Nómina", title: "Pago por especialista", subtitle: "Neto = sueldo base + comisión + propinas + bonos, menos descuentos",
+        name: "Nómina", title: "Pago por especialista", subtitle: `Neto = sueldo base + comisión + propinas + bonos, menos descuentos${social ? ", SFS y AFP" : ""}`,
         columns: [
           col("emp", "Especialista", { width: 26 }), col("serv", "Servicios", { kind: "int", total: "sum" }), col("ventas", "Ventas", { kind: "money", total: "sum" }), col("com", "Comisión", { kind: "money", total: "sum" }),
           col("prop", "Propinas", { kind: "money", total: "sum" }), col("base", "Sueldo base", { kind: "money", total: "sum" }), col("bonos", "Bonos", { kind: "money", total: "sum" }),
-          col("desc", "Descuentos", { kind: "money", total: "sum" }), col("neto", "Neto a pagar", { kind: "money", total: "sum" }), col("notas", "Notas", { width: 36, pdf: false }),
+          col("desc", "Descuentos", { kind: "money", total: "sum" }),
+          ...(social ? [col("sfs", "SFS", { kind: "money", total: "sum" }), col("afp", "AFP", { kind: "money", total: "sum" })] : []),
+          col("neto", "Neto a pagar", { kind: "money", total: "sum" }), col("notas", "Notas", { width: 36, pdf: false }),
         ],
         rows, totals: { label: `Total (${lines.length} especialista${lines.length === 1 ? "" : "s"})` }, emptyText: "Esta nómina no tiene especialistas.",
       },
@@ -407,12 +412,17 @@ export function paySlipDoc(run: PayrollRun, line: PayrollLine, ctx: Ctx): Export
     { concepto: "Propinas", monto: line.tips },
     { concepto: "Bonos", monto: line.bonus },
     { concepto: "Descuentos", monto: -line.deductions },
+    ...(hasSocial(run) ? [
+      { concepto: `Seguro familiar de salud, SFS (${run.sfs_pct} % de ${moneyFixed(round2(line.base_salary + line.commission))})`, monto: -line.sfs },
+      { concepto: `Fondo de pensiones, AFP (${run.afp_pct} % de ${moneyFixed(round2(line.base_salary + line.commission))})`, monto: -line.afp },
+    ] : []),
   ];
   const detail: R[] = line.detail.map((d) => ({ fecha: d.date, venta: d.sale, serv: d.description, total: d.total, pct: d.pct / 100, com: d.commission }));
   return {
     fileBase: `glow-volante-${slug(line.employee_name) || "especialista"}-${run.period_start}_${run.period_end}`, title: "Volante de pago", subtitle: `${line.employee_name} · ${periodLabel(run.period_start, run.period_end)}`,
     business: ctx.business, generatedAt: ctx.generatedAt, filters: payrollFilters(run).filter(([k]) => k !== "Notas"),
-    kpis: [{ label: "Neto a pagar", value: line.net, kind: "money" }, { label: "Comisión", value: line.commission, kind: "money" }, { label: "Propinas", value: line.tips, kind: "money" }, { label: "Sueldo base", value: line.base_salary, kind: "money" }],
+    kpis: [{ label: "Neto a pagar", value: line.net, kind: "money" }, { label: "Comisión", value: line.commission, kind: "money" }, { label: "Propinas", value: line.tips, kind: "money" }, { label: "Sueldo base", value: line.base_salary, kind: "money" },
+      ...(hasSocial(run) ? [{ label: "SFS + AFP", value: round2(line.sfs + line.afp), kind: "money" as const }] : [])],
     sections: [
       {
         name: "Conceptos", title: "Conceptos", subtitle: `${run.title} · ${run.run_number}`,
@@ -443,6 +453,8 @@ export function cashDoc(r: CashReport, ctx: Ctx): ExportDoc {
     { c: "Efectivo cobrado en el turno", m: got.cash },
     ...got.lines.filter((l) => !l.is_cash && l.net !== 0).map((l) => ({ c: `${l.label} (cobrado aparte)`, m: l.net })),
     { c: "Total cobrado en el turno (todos los métodos)", m: got.total },
+    // salidas pagadas con transferencia u otro método: no salen de la gaveta, pero el dueño las ve aquí
+    ...otherOutflows(r.movements).map((o) => ({ c: `Salidas pagadas con ${o.label.toLowerCase()} (no salen de la caja)`, m: -o.total })),
   ];
   const methods: R[] = r.methods.map((m) => ({ metodo: m.label, tipo: m.is_cash ? "Entra a la caja" : "Cobrado aparte", n: m.count, total: m.total, ref: m.refunded }));
   const flow: R[] = buildTimeline(r).filter((x) => x.type !== "movimiento").map((x) => {
@@ -453,7 +465,7 @@ export function cashDoc(r: CashReport, ctx: Ctx): ExportDoc {
     };
   }).reverse();
   const moves: R[] = r.movements.map((m) => ({
-    hora: m.at, tipo: m.kind === "entrada" ? "Entrada" : "Salida", cat: MOVE_LABEL[m.category], emp: m.employee_name ?? "", det: m.description ?? "", monto: m.amount,
+    hora: m.at, tipo: m.kind === "entrada" ? "Entrada" : "Salida", cat: MOVE_LABEL[m.category], metodo: m.method_label, emp: m.employee_name ?? "", det: m.description ?? "", monto: m.amount,
     estado: m.voided_at ? "Anulado" : "Vigente", motivo: m.void_reason ?? "", por: m.by ?? "",
   }));
   const prod: R[] = r.production.map((p) => {
@@ -472,14 +484,15 @@ export function cashDoc(r: CashReport, ctx: Ctx): ExportDoc {
       { label: "Debía haber", value: t.expected, kind: "money" },
       ...(closed ? [{ label: "Se contó", value: s.counted_cash ?? 0, kind: "money" as const }, { label: "Diferencia", value: s.difference ?? 0, kind: "money" as const }] : []),
       { label: "Total cobrado (todos los métodos)", value: got.total, kind: "money" }, { label: "Efectivo cobrado", value: t.cash_in, kind: "money" }, { label: "Transferencias y tarjeta (aparte)", value: aside, kind: "money" },
-      { label: "Entradas", value: t.entradas, kind: "money" }, { label: "Salidas", value: t.salidas, kind: "money" },
+      { label: "Entradas", value: t.entradas, kind: "money" }, { label: "Salidas de efectivo", value: t.salidas, kind: "money" },
+      ...(t.salidas_otros > 0 ? [{ label: "Salidas pagadas aparte", value: t.salidas_otros, kind: "money" as const }] : []),
       { label: "Ventas del turno", value: r.sales.total, kind: "money" }, { label: "Propinas", value: r.sales.tips, kind: "money" },
     ],
     sections: [
       { name: "Cuadre", title: "Cuadre del efectivo", subtitle: "Fondo + cobrado + entradas − reembolsos − salidas (cuadre del efectivo), y el total cobrado con todos los métodos", columns: [col("c", "Concepto", { width: 36 }), col("m", "Monto", { kind: "money" })], rows: summary },
       { name: "Por método", title: "Cobrado por método de pago", subtitle: "Tarjeta y transferencia se cobran aparte: aquí solo se registran y no entran a la caja", columns: [col("metodo", "Método", { width: 22 }), col("tipo", "Tipo", { width: 18 }), col("n", "Cobros", { kind: "int", total: "sum" }), col("total", "Cobrado", { kind: "money", total: "sum" }), col("ref", "Reembolsado", { kind: "money", total: "sum" })], rows: methods, totals: { label: "Total" }, emptyText: "No hubo cobros en este turno." },
       { name: "Cobros", title: "Cobros y reembolsos", columns: [col("hora", "Hora", { kind: "datetime" }), col("tipo", "Tipo"), col("venta", "Venta"), col("cliente", "Cliente", { width: 24 }), col("metodo", "Método"), col("lugar", "Cómo se cobró"), col("monto", "Monto", { kind: "money" }), col("recibido", "Recibido", { kind: "money" }), col("vuelto", "Vuelto", { kind: "money" }), col("ref", "Referencia", { pdf: false }), col("por", "Cobró", { pdf: false })], rows: flow, emptyText: "No hubo cobros en este turno." },
-      { name: "Entradas y salidas", title: "Entradas y salidas de efectivo", columns: [col("hora", "Hora", { kind: "datetime" }), col("tipo", "Tipo"), col("cat", "Categoría", { width: 26 }), col("emp", "Especialista", { width: 22 }), col("det", "Detalle", { width: 30 }), col("monto", "Monto", { kind: "money" }), col("estado", "Estado"), col("motivo", "Motivo de anulación", { pdf: false }), col("por", "Registró", { pdf: false })], rows: moves, emptyText: "No hubo entradas ni salidas de efectivo." },
+      { name: "Entradas y salidas", title: "Entradas y salidas de dinero", subtitle: "Solo lo pagado en efectivo sale de la caja; lo pagado con transferencia u otro método queda anotado aparte", columns: [col("hora", "Hora", { kind: "datetime" }), col("tipo", "Tipo"), col("cat", "Categoría", { width: 26 }), col("metodo", "Cómo se pagó", { width: 16 }), col("emp", "Especialista", { width: 22 }), col("det", "Detalle", { width: 30 }), col("monto", "Monto", { kind: "money" }), col("estado", "Estado"), col("motivo", "Motivo de anulación", { pdf: false }), col("por", "Registró", { pdf: false })], rows: moves, emptyText: "No hubo entradas ni salidas de dinero." },
       { name: "Producción", title: "Producción por especialista", subtitle: "Paga al salón = producción − lo que se queda ella según su porcentaje", columns: [col("emp", "Especialista", { width: 26 }), col("serv", "Servicios", { kind: "int", total: "sum" }), col("prod", "Producción", { kind: "money", total: "sum" }), col("salon", "Paga al salón", { kind: "money", total: "sum" }), col("ella", "Se queda ella", { kind: "money", total: "sum" }), col("ent", "Entregado de caja", { kind: "money", total: "sum" }), col("falta", "Por entregar", { kind: "money" }), col("nota", "Nota", { width: 34, pdf: false })], rows: prod, totals: { label: "Total" }, emptyText: "No hubo ventas en este turno." },
     ],
     csv: "all", pdfMaxRows: 80,

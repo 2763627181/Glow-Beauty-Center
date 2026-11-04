@@ -16,7 +16,9 @@ const employeeSchema = z.object({
   employee_number: z.number("El número no es válido").int("El número debe ser entero").min(0, "El número debe estar entre 0 y 99").max(99, "El número debe estar entre 0 y 99").nullish(),
   avatar_url: z.string().url().nullish(), phone: z.string().max(30).nullish(), email: z.union([z.literal(""), z.email("Correo no válido")]).nullish(),
   specialty: z.string().max(80).nullish(), bio: z.string().max(600).nullish(),
-  commission_pct: z.number().min(0).max(100).nullish(), base_salary: z.number().min(0, "El sueldo base no puede ser negativo").max(10_000_000, "Sueldo base demasiado grande").nullish(), active: z.boolean(), accepts_online_booking: z.boolean(),
+  commission_pct: z.number().min(0).max(100).nullish(), base_salary: z.number().min(0, "El sueldo base no puede ser negativo").max(10_000_000, "Sueldo base demasiado grande").nullish(),
+  /** Si en la nómina se le descuentan el SFS y el AFP (sin decirlo, no se cambia). */
+  tss_withholding: z.boolean().optional(), active: z.boolean(), accepts_online_booking: z.boolean(),
   birth_month: z.number().int().min(1).max(12).nullish(), birth_day: z.number().int().min(1).max(31).nullish(),
   service_ids: z.array(z.uuid()),
 }).refine((e) => (e.birth_month == null) === (e.birth_day == null), { message: "Elige el día y el mes del cumpleaños (o deja los dos vacíos).", path: ["birth_day"] })

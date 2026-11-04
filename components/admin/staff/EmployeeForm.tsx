@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/Button";
 import { saveEmployee, type EmployeeInput } from "@/lib/actions/admin/staff";
 import { MAX_DAY, MONTHS } from "@/lib/domain/birthday";
 import { commissionFromSalonPct, salonPctFromCommission } from "@/lib/domain/cash";
+import { AFP_PCT, SFS_PCT } from "@/lib/domain/payroll";
 import { Alert } from "../primitives";
 import { ImageUpload } from "../ImageUpload";
 import { NumInput } from "../NumInput";
@@ -44,6 +45,11 @@ export function EmployeeForm({ id, initial, services }: { id: string | null; ini
           <span id="e-salon-hint" className={u.hint}>Es lo mismo que la comisión, visto al revés: si de lo que produce paga el 15% al salón, escribe 15 y su comisión queda en 85. Se usa en la Caja y en la Nómina.</span></div>
         <div className={u.field}><label htmlFor="e-base">Sueldo base por pago, RD$ (opcional)</label><NumInput id="e-base" min={0} value={f.base_salary ?? null} emptyValue={0} onValue={(v) => set({ base_salary: v ?? 0 })} />
           <span className={u.hint}>Si cobra un monto fijo además de la comisión: lo que se le paga en cada pago (si cobra por quincena, el de una quincena, por ejemplo 7,000). Se copia a cada nómina y ahí se puede ajustar.</span></div>
+        <label className={u.span2} style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+          <input type="checkbox" checked={f.tss_withholding ?? true} onChange={(e) => set({ tss_withholding: e.target.checked })} style={{ marginTop: 4 }} />
+          <span>Descontarle en la nómina el seguro de salud (SFS {SFS_PCT} %) y el AFP ({AFP_PCT} %)<br />
+            <span className={u.hint}>Se calcula sobre su sueldo base + comisión de cada pago. Quítalo solo si esta persona no cotiza a la seguridad social.</span></span>
+        </label>
         <div className={u.field}><label htmlFor="e-bd">Cumpleaños (día y mes)</label>
           <div style={{ display: "grid", gridTemplateColumns: "90px minmax(0, 1fr)", gap: 8 }}>
             <select id="e-bd" aria-label="Día de cumpleaños" value={f.birth_day ?? ""} onChange={(e) => set({ birth_day: e.target.value ? Number(e.target.value) : null })}>

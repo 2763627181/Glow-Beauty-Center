@@ -1,7 +1,7 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import ExcelJS from "exceljs";
 import pg from "pg";
-import { BASE, OUT, assert, axeViolations, expectVisible, launch, login, section, setPage, step, summary } from "./h.mjs";
+import { BASE, OUT, assert, axeViolations, expectVisible, launch, login, section, setPage, step, summary, until } from "./h.mjs";
 
 /* Nómina de pago de punta a punta: crear, ajustar, recalcular, pagar, exportar, reabrir, eliminar, permisos y celular.
    Seguro para la base real: usa especialistas «E2E Nom …», ventas «E2E-N-…» de enero de 2020 y borra todo al terminar
@@ -36,7 +36,7 @@ async function cleanup() {
 await cleanup();
 
 // Datos: dos especialistas con comisión y ventas del 1 al 15 de enero de 2020
-const mkEmp = async (name, pct, base) => (await q(`insert into employees (full_name, active, accepts_online_booking, commission_pct, base_salary) values ($1,true,false,$2,$3) returning id`, [name, pct, base]))[0].id;
+const mkEmp = async (name, pct, base, tss = false) => (await q(`insert into employees (full_name, active, accepts_online_booking, commission_pct, base_salary, tss_withholding) values ($1,true,false,$2,$3,$4) returning id`, [name, pct, base, tss]))[0].id;
 const A = await mkEmp("E2E Nom A", 40, 3000);
 const B = await mkEmp("E2E Nom B", 50, 0);
 const sale = async (n, status, at, tip, items) => {
@@ -220,7 +220,8 @@ try {
           assert(rowA, "fila de E2E Nom A");
           const v = (c) => { const x = rowA.getCell(c).value; return typeof x === "object" && x && "result" in x ? x.result : x; };
           assert(v(2) === 2 && v(3) === 1800 && v(4) === 720 && v(5) === 100 && v(6) === 3000 && v(7) === 500 && v(8) === 200, `valores: ${[2, 3, 4, 5, 6, 7, 8].map(v).join(",")}`);
-          assert(rowA.getCell(9).value && (rowA.getCell(9).value.formula || rowA.getCell(9).value === 4120), "el neto debe ser fórmula o 4120");
+          assert(v(9) === 0 && v(10) === 0, "A no cotiza: SFS y AFP en 0");
+          assert(rowA.getCell(11).value && (rowA.getCell(11).value.formula || rowA.getCell(11).value === 4120), "el neto (columna 11, después de SFS y AFP) debe ser fórmula o 4120");
         } else {
           assert(names.includes("Resumen") && names.includes("Servicios"), "hojas del volante: " + names.join(" | "));
           let seen = false; wb.getWorksheet("Servicios").eachRow((r) => { if (String(r.getCell(3).value ?? "").includes("Tinte E2E")) seen = true; });
@@ -327,6 +328,142 @@ try {
     const [t] = await q(`select count(*)::int n, coalesce(sum(commission),0)::float c, coalesce(sum(base_salary),0)::float b from payroll_lines where run_id=$1`, [id]);
     const [real] = await q(`select coalesce(sum(base_salary),0)::float b from employees where active and full_name not like 'E2E Nom%'`);
     assert(t.n >= 2 && t.c === 0 && money2(t.b) === money2(3000 + real.b), JSON.stringify(t) + " esperado " + (3000 + real.b)); // E2E Nom A (3000) + el sueldo base de las demás activas, sin comisión
+  });
+
+  section("Retenciones de ley: seguro de salud (SFS 3.04 %) y AFP (2.87 %)");
+  const C = await mkEmp("E2E Nom C", 10, 7000, true);
+  await sale(7, "pagado", "2020-02-20", 0, [{ emp: C, desc: "Servicio C E2E", total: 5000 }]);
+  let run2 = null;
+  const lineIn = async (emp) => (await q(`select * from payroll_lines where run_id=$1 and employee_id=$2`, [run2, emp]))[0];
+  const fmtMoney = (n) => "RD$ " + n.toLocaleString("en-US", { minimumFractionDigits: Math.round(n * 100) % 100 !== 0 ? 2 : 0, maximumFractionDigits: 2 });
+  const tssOf = async () => (await q(`select tss_withholding t from employees where id=$1`, [C]))[0].t;
+
+  await step("La ficha: la casilla de SFS y AFP viene marcada, se puede quitar y se guarda", async () => {
+    await page.goto(`${BASE}/admin/staff/${C}`);
+    const box = page.getByLabel(/Descontarle en la nómina el seguro de salud/);
+    await expectVisible(box, "casilla de SFS y AFP");
+    assert(await box.isChecked(), "debe venir marcada");
+    await box.uncheck();
+    await page.getByRole("button", { name: "Guardar", exact: true }).click();
+    await until(async () => (await tssOf()) === false, "se guarda sin descuento", 10000);
+    await box.check();
+    await page.getByRole("button", { name: "Guardar", exact: true }).click();
+    await until(async () => (await tssOf()) === true, "se vuelve a guardar con descuento", 10000);
+  });
+
+  await step("Nueva nómina (16–29 de febrero de 2020): quien cotiza sale con SFS, AFP y el neto ya descontado", async () => {
+    await page.goto(BASE + "/admin/payroll");
+    await page.getByRole("button", { name: "+ Nueva nómina" }).click();
+    await expectVisible(dialog().getByText(/A quienes cotizan se les descuenta el seguro de salud \(SFS 3\.04 %\) y el AFP \(2\.87 %\)/), "aviso de las retenciones en el formulario");
+    await page.locator("#pr-period").selectOption("custom");
+    await page.locator("#pr-from").fill("2020-02-16"); await page.locator("#pr-to").fill("2020-02-29");
+    await type(page.locator("#pr-title"), "E2E Retenciones");
+    await dialog().getByRole("button", { name: "Crear nómina" }).click();
+    await page.waitForURL((u) => /\/admin\/payroll\/[0-9a-f-]{36}$/.test(u.pathname), { timeout: 20000 });
+    run2 = page.url().split("/").pop();
+    const [r] = await q(`select sfs_pct::float s, afp_pct::float a from payroll_runs where id=$1`, [run2]);
+    assert(r.s === 3.04 && r.a === 2.87, "porcentajes de la nómina: " + JSON.stringify(r));
+    // C: sueldo 7,000 + comisión 10 % de 5,000 = 500 → base del cálculo 7,500: SFS 228 y AFP 215.25
+    const c = await lineIn(C);
+    assert(c.withhold_tss === true && num(c.base_salary) === 7000 && num(c.commission) === 500 && num(c.sfs) === 228 && num(c.afp) === 215.25 && num(c.net) === 7056.75, "C: " + JSON.stringify(c));
+    for (const e of [A, B]) { const l = await lineIn(e); assert(l.withhold_tss === false && num(l.sfs) === 0 && num(l.afp) === 0, "quien no cotiza no lleva retención: " + JSON.stringify(l)); }
+    const row = page.getByRole("row", { name: /E2E Nom C/ });
+    const t = (await row.innerText()).replace(/\s+/g, " ");
+    assert(t.includes("−RD$ 228") && t.includes("−RD$ 215.25") && t.includes("RD$ 7,056.75"), "fila de C: " + t);
+    await expectVisible(page.getByRole("columnheader", { name: "SFS" }), "columna SFS");
+    await expectVisible(page.getByRole("columnheader", { name: "AFP" }), "columna AFP");
+    await expectVisible(page.getByText(/ya sin SFS ni AFP/), "el total a pagar dice que ya va sin SFS ni AFP");
+    const [s] = await q(`select coalesce(sum(sfs + afp),0)::float t from payroll_lines where run_id=$1`, [run2]);
+    await expectVisible(page.getByText("SFS + AFP retenidos"), "indicador de lo retenido");
+    await expectVisible(page.getByText(fmtMoney(money2(s.t))).first(), "lo retenido en total: " + fmtMoney(money2(s.t)));
+  });
+
+  await step("El volante muestra el cálculo y se actualiza al cambiar el sueldo base (sin guardar)", async () => {
+    await page.getByRole("button", { name: "Editar E2E Nom C" }).click();
+    await expectVisible(dialog().getByText(/Salario para el cálculo \(sueldo base \+ comisión\): RD\$ 7,500/), "base del cálculo = 7,500");
+    await expectVisible(dialog().getByText(/SFS 3\.04 %: −RD\$ 228 · AFP 2\.87 %: −RD\$ 215\.25/), "SFS y AFP del volante");
+    await expectVisible(dialog().getByText(/Neto a pagar:.*7,056\.75/), "neto = 7,000 + 500 − 228 − 215.25");
+    await type(dialog().getByLabel("Sueldo base (RD$)"), "8000");
+    await expectVisible(dialog().getByText(/Salario para el cálculo \(sueldo base \+ comisión\): RD\$ 8,500/), "la base del cálculo sube con el sueldo");
+    await expectVisible(dialog().getByText(/SFS 3\.04 %: −RD\$ 258\.40 · AFP 2\.87 %: −RD\$ 243\.95/), "SFS y AFP en vivo");
+    await expectVisible(dialog().getByText(/Neto a pagar:.*7,997\.65/), "neto en vivo = 8,000 + 500 − 258.40 − 243.95");
+    const v = await axeViolations(page);
+    assert(v.length === 0, "volante con SFS y AFP: " + v.join(" || "));
+    await page.keyboard.press("Escape");
+    assert(num((await lineIn(C)).base_salary) === 7000 && num((await lineIn(C)).net) === 7056.75, "sin guardar, la base de datos no cambia");
+  });
+
+  await step("Recalcular: una venta nueva sube la comisión y se vuelven a calcular SFS y AFP", async () => {
+    await sale(8, "pagado", "2020-02-21", 0, [{ emp: C, desc: "Otra venta C E2E", total: 2000 }]);
+    await page.getByRole("button", { name: "Recalcular desde ventas" }).click();
+    await expectVisible(dialog().getByText(/comisión, SFS y AFP y propinas/), "el aviso dice que también recalcula SFS y AFP");
+    await dialog().getByRole("button", { name: "Recalcular" }).click();
+    // comisión 700 → base del cálculo 7,700: SFS 234.08, AFP 220.99 y neto 7,244.93
+    await until(async () => num((await lineIn(C)).commission) === 700, "comisión de C = 700", 12000);
+    const c = await lineIn(C);
+    assert(c.withhold_tss === true && num(c.sfs) === 234.08 && num(c.afp) === 220.99 && num(c.net) === 7244.93, JSON.stringify(c));
+  });
+
+  await step("Descargas: la nómina trae las columnas SFS y AFP y el volante resta lo retenido", async () => {
+    const x = await page.request.get(`${BASE}/admin/payroll/${run2}/export?format=xlsx`);
+    assert(x.status() === 200, "nómina xlsx: estado " + x.status());
+    const wb = new ExcelJS.Workbook(); await wb.xlsx.load(await x.body());
+    const ws = wb.getWorksheet("Nómina");
+    let head = null, rowC = null;
+    ws.eachRow((r) => { if (r.getCell(1).value === "Especialista") head = r; if (r.getCell(1).value === "E2E Nom C") rowC = r; });
+    const cols = []; head.eachCell((c) => cols.push(c.value));
+    assert(cols.indexOf("SFS") === 8 && cols.indexOf("AFP") === 9 && cols.indexOf("Neto a pagar") === 10, "columnas: " + cols.join(" | "));
+    const v = (c) => { const y = rowC.getCell(c).value; return typeof y === "object" && y && "result" in y ? y.result : y; };
+    assert(v(9) === 234.08 && v(10) === 220.99, `SFS y AFP de C en el Excel: ${v(9)} / ${v(10)}`);
+    const slip = await page.request.get(`${BASE}/admin/payroll/${run2}/export?employee=${C}&format=xlsx`);
+    assert(slip.status() === 200, "volante xlsx: estado " + slip.status());
+    const wb2 = new ExcelJS.Workbook(); await wb2.xlsx.load(await slip.body());
+    const rows = []; wb2.getWorksheet("Conceptos").eachRow((r) => rows.push([String(r.getCell(1).value ?? ""), r.getCell(2).value]));
+    const sfs = rows.find(([c]) => /Seguro familiar de salud, SFS \(3\.04 % de .*7,700/.test(c)), afp = rows.find(([c]) => /Fondo de pensiones, AFP \(2\.87 % de .*7,700/.test(c));
+    assert(sfs && num(sfs[1]) === -234.08 && afp && num(afp[1]) === -220.99, "conceptos del volante: " + JSON.stringify(rows));
+    const pdf = await page.request.get(`${BASE}/admin/payroll/${run2}/export?employee=${C}&format=pdf`);
+    assert(pdf.status() === 200 && (await pdf.body()).subarray(0, 5).toString() === "%PDF-", "volante pdf");
+  });
+
+  await step("Quitar SFS y AFP a una persona en esta nómina: el neto no se descuenta y «Recalcular» respeta la decisión", async () => {
+    await page.goto(`${BASE}/admin/payroll/${run2}`);
+    await page.getByRole("button", { name: "Editar E2E Nom C" }).click();
+    await dialog().getByLabel(/Descontarle el seguro de salud \(SFS\) y el AFP/).uncheck();
+    await expectVisible(dialog().getByText("No se le descuenta SFS ni AFP en esta nómina."), "aviso de que no se descuenta");
+    await expectVisible(dialog().getByText(/Neto a pagar:.*7,700/), "neto sin retenciones = 7,000 + 700");
+    await dialog().getByRole("button", { name: "Guardar" }).click();
+    await until(async () => (await lineIn(C)).withhold_tss === false, "se guarda sin retención", 10000);
+    let c = await lineIn(C);
+    assert(num(c.sfs) === 0 && num(c.afp) === 0 && num(c.net) === 7700, JSON.stringify(c));
+    await page.getByRole("button", { name: "Recalcular desde ventas" }).click();
+    await dialog().getByRole("button", { name: "Recalcular" }).click();
+    await expectVisible(page.getByText("Nómina recalculada").first(), "toast", 10000);
+    c = await lineIn(C);
+    assert(c.withhold_tss === false && num(c.sfs) === 0 && num(c.afp) === 0 && num(c.net) === 7700, "recalcular respeta la decisión: " + JSON.stringify(c));
+    // se vuelve a activar y queda calculado de nuevo
+    await page.getByRole("button", { name: "Editar E2E Nom C" }).click();
+    await dialog().getByLabel(/Descontarle el seguro de salud \(SFS\) y el AFP/).check();
+    await dialog().getByRole("button", { name: "Guardar" }).click();
+    await until(async () => (await lineIn(C)).withhold_tss === true, "vuelve a llevar retención", 10000);
+    c = await lineIn(C);
+    assert(num(c.sfs) === 234.08 && num(c.afp) === 220.99 && num(c.net) === 7244.93, JSON.stringify(c));
+  });
+
+  await step("Marcar como pagada: el total a pagar es la suma de los netos (ya sin SFS ni AFP) y queda congelado", async () => {
+    await page.goto(`${BASE}/admin/payroll/${run2}`);
+    const [t] = await q(`select coalesce(sum(net),0)::float n, coalesce(sum(sfs),0)::float s from payroll_lines where run_id=$1`, [run2]);
+    await page.getByRole("button", { name: "Marcar como pagada" }).click();
+    await expectVisible(dialog().getByText(fmtMoney(money2(t.n))).first(), "el pago es por la suma de los netos: " + fmtMoney(money2(t.n)));
+    await page.locator("#pp-method").selectOption("Transferencia");
+    await dialog().getByRole("button", { name: "Confirmar pago" }).click();
+    await until(async () => (await q(`select status from payroll_runs where id=$1`, [run2]))[0].status === "pagada", "queda pagada", 10000);
+    await page.getByRole("button", { name: "Detalle de E2E Nom C" }).click();
+    assert(await dialog().getByLabel(/Descontarle el seguro de salud \(SFS\) y el AFP/).isDisabled(), "pagada: la casilla de SFS y AFP queda bloqueada");
+    await expectVisible(dialog().getByText(/SFS 3\.04 %: −RD\$ 234\.08 · AFP 2\.87 %: −RD\$ 220\.99/), "pagada: se ve lo retenido que quedó guardado");
+    await page.keyboard.press("Escape");
+    let blocked = false;
+    try { await q(`update payroll_lines set sfs=1 where run_id=$1`, [run2]); } catch (e) { blocked = /payroll_paid/.test(e.message); }
+    assert(blocked, "la base de datos no deja cambiar el SFS de una nómina pagada");
   });
 } finally {
   await cleanup();

@@ -5,11 +5,12 @@ import { useEffect, useRef, useState } from "react";
 import { money } from "@/lib/format";
 
 /** Número que cuenta hacia su valor al aparecer. */
-export function CountUp({ value, format = "money" }: { value: number; format?: "money" | "int" | "pct" }) {
+export function CountUp({ value, format = "money" }: { value: number; format?: "money" | "exact" | "int" | "pct" }) {
   const ref = useRef<HTMLSpanElement>(null);
   const inView = useInView(ref, { once: true });
   const reduce = useReducedMotion();
-  const fmt = (n: number) => (format === "money" ? money(Math.round(n)) : format === "pct" ? `${Math.round(n * 100)}%` : String(Math.round(n)));
+  // «exact» conserva los centavos (la nómina paga montos con centavos); «money» redondea a pesos como siempre
+  const fmt = (n: number) => (format === "money" ? money(Math.round(n)) : format === "exact" ? money(Math.round(n * 100) / 100) : format === "pct" ? `${Math.round(n * 100)}%` : String(Math.round(n)));
   const [text, setText] = useState(fmt(reduce ? value : 0));
   useEffect(() => {
     if (!inView) return;

@@ -5,7 +5,7 @@ import { useMemo, useState, useTransition } from "react";
 import { Button } from "@/components/ui/Button";
 import { addPayrollLine, deletePayroll, markPayrollPaid, recalculatePayroll, removePayrollLine, reopenPayroll, updatePayrollLine } from "@/lib/actions/admin/payroll";
 import type { PayrollLine, PayrollRun } from "@/lib/data/payroll";
-import { netOf, round2 } from "@/lib/domain/payroll";
+import { hasSocial, netOf, round2, socialDeductions } from "@/lib/domain/payroll";
 import { fmtDate, money } from "@/lib/format";
 import { useAdmin } from "../AdminContext";
 import { ExportMenu } from "../ExportMenu";
@@ -27,6 +27,7 @@ export function PayrollView({ run, lines, candidates, today }: Props) {
   const toast = useToast();
   const [pending, start] = useTransition();
   const draft = run.status === "borrador";
+  const social = hasSocial(run); // las nóminas hechas antes de existir el descuento de SFS y AFP se ven como siempre
   const [edit, setEdit] = useState<PayrollLine | null>(null);
   const [payOpen, setPayOpen] = useState(false);
   const [confirm, setConfirm] = useState<null | "delete" | "reopen" | "recalc">(null);
@@ -47,19 +48,20 @@ export function PayrollView({ run, lines, candidates, today }: Props) {
   return (
     <div className={u.grid}>
       {draft ? (
-        <Alert kind="warn"><strong>Borrador.</strong> Revisa los montos, ajusta sueldo base, bonos o descuentos de cada especialista y, cuando pagues, márcala como pagada. Las ventas se calcularon al crear la nómina; si se registró algo después, usa «Recalcular».</Alert>
+        <Alert kind="warn"><strong>Borrador.</strong> Revisa los montos, ajusta sueldo base, bonos o descuentos de cada especialista y, cuando pagues, márcala como pagada. Las ventas se calcularon al crear la nómina; si se registró algo después, usa «Recalcular».{social && <> El seguro de salud (SFS {run.sfs_pct} %) y el AFP ({run.afp_pct} %) ya están descontados del sueldo base y la comisión de cada una.</>}</Alert>
       ) : (
         <Alert kind="ok"><strong>Pagada el {day(run.paid_on!)}</strong>{run.paid_method ? ` · ${run.paid_method}` : ""}{run.paid_reference ? ` · Ref. ${run.paid_reference}` : ""}. Está congelada: no cambia aunque después se anule o cambie alguna venta.</Alert>
       )}
       {negative.length > 0 && draft && <Alert>Los descuentos de {negative.map((l) => l.employee_name).join(", ")} superan lo que le corresponde. Corrígelo para poder pagar.</Alert>}
 
       <div className={u.kpis}>
-        <Kpi label="Total a pagar" value={total} hint={`${lines.length} ${lines.length === 1 ? "especialista" : "especialistas"}`} />
-        <Kpi label="Ventas del período" value={sum((l) => l.sales_total)} />
-        <Kpi label="Comisiones" value={sum((l) => l.commission)} />
-        <Kpi label="Propinas" value={sum((l) => l.tips)} />
-        <Kpi label="Sueldos base" value={sum((l) => l.base_salary)} />
-        <Kpi label="Bonos − descuentos" value={sum((l) => l.bonus - l.deductions)} />
+        <Kpi format="exact" label="Total a pagar" value={total} hint={`${lines.length} ${lines.length === 1 ? "especialista" : "especialistas"}${social ? " · ya sin SFS ni AFP" : ""}`} />
+        <Kpi format="exact" label="Ventas del período" value={sum((l) => l.sales_total)} />
+        <Kpi format="exact" label="Comisiones" value={sum((l) => l.commission)} />
+        <Kpi format="exact" label="Propinas" value={sum((l) => l.tips)} />
+        <Kpi format="exact" label="Sueldos base" value={sum((l) => l.base_salary)} />
+        <Kpi format="exact" label="Bonos − descuentos" value={sum((l) => l.bonus - l.deductions)} />
+        {social && <Kpi format="exact" label="SFS + AFP retenidos" value={sum((l) => l.sfs + l.afp)} hint={`SFS ${money(sum((l) => l.sfs))} · AFP ${money(sum((l) => l.afp))}`} />}
       </div>
 
       <section className={u.card}>
@@ -73,7 +75,7 @@ export function PayrollView({ run, lines, candidates, today }: Props) {
         {lines.length === 0 ? <p className={u.sub}>Esta nómina no tiene especialistas. Agrega una abajo.</p> : (
           <div className={u.tableWrap}>
             <table className={`${u.table} ${u.stack}`}>
-              <thead><tr><th>Especialista</th><th className={u.num}>Servicios</th><th className={u.num}>Ventas</th><th className={u.num}>Comisión</th><th className={u.num}>Propinas</th><th className={u.num}>Sueldo base</th><th className={u.num}>Bonos</th><th className={u.num}>Descuentos</th><th className={u.num}>Neto a pagar</th><th><span className="sr-only">Acciones</span></th></tr></thead>
+              <thead><tr><th>Especialista</th><th className={u.num}>Servicios</th><th className={u.num}>Ventas</th><th className={u.num}>Comisión</th><th className={u.num}>Propinas</th><th className={u.num}>Sueldo base</th><th className={u.num}>Bonos</th><th className={u.num}>Descuentos</th>{social && <><th className={u.num}>SFS</th><th className={u.num}>AFP</th></>}<th className={u.num}>Neto a pagar</th><th><span className="sr-only">Acciones</span></th></tr></thead>
               <tbody>
                 {lines.map((l) => (
                   <tr key={l.id}>
@@ -85,6 +87,10 @@ export function PayrollView({ run, lines, candidates, today }: Props) {
                     <td data-label="Sueldo base" className={u.num}>{money(l.base_salary)}</td>
                     <td data-label="Bonos" className={u.num}>{l.bonus ? money(l.bonus) : "—"}</td>
                     <td data-label="Descuentos" className={u.num}>{l.deductions ? `−${money(l.deductions)}` : "—"}</td>
+                    {social && <>
+                      <td data-label="SFS" className={u.num}>{l.sfs ? `−${money(l.sfs)}` : "—"}</td>
+                      <td data-label="AFP" className={u.num}>{l.afp ? `−${money(l.afp)}` : "—"}</td>
+                    </>}
                     <td data-label="Neto a pagar" className={u.num}><strong style={l.net < 0 ? { color: "var(--color-danger)" } : undefined}>{money(l.net)}</strong></td>
                     <td data-label="Acciones">
                       <div className={u.rowActions} style={{ justifyContent: "flex-end" }}>
@@ -106,6 +112,10 @@ export function PayrollView({ run, lines, candidates, today }: Props) {
                   <td className={u.num} data-label="Sueldo base">{money(sum((l) => l.base_salary))}</td>
                   <td className={u.num} data-label="Bonos">{money(sum((l) => l.bonus))}</td>
                   <td className={u.num} data-label="Descuentos">{sum((l) => l.deductions) ? `−${money(sum((l) => l.deductions))}` : "—"}</td>
+                  {social && <>
+                    <td className={u.num} data-label="SFS">{sum((l) => l.sfs) ? `−${money(sum((l) => l.sfs))}` : "—"}</td>
+                    <td className={u.num} data-label="AFP">{sum((l) => l.afp) ? `−${money(sum((l) => l.afp))}` : "—"}</td>
+                  </>}
                   <td className={u.num} data-label="Neto a pagar"><strong>{money(total)}</strong></td>
                   <td />
                 </tr>
@@ -140,6 +150,7 @@ export function PayrollView({ run, lines, candidates, today }: Props) {
         {run.notes && <p className={u.sub} style={{ marginTop: 12 }}>Notas: {run.notes}</p>}
         <p className={u.hint} style={{ marginTop: 12 }}>
           {run.only_paid ? "Cuentan solo las ventas cobradas por completo" : "Cuentan las ventas cobradas y las pendientes"} (nunca las reembolsadas). {run.include_tips ? "Las propinas se reparten entre quienes atendieron cada venta." : "No se incluyen propinas."}
+          {social && ` Se descuenta el seguro de salud (SFS ${run.sfs_pct} %) y el AFP (${run.afp_pct} %) del sueldo base más la comisión; las propinas y los bonos no pagan SFS ni AFP.`}
         </p>
       </section>
 
@@ -147,7 +158,7 @@ export function PayrollView({ run, lines, candidates, today }: Props) {
       {payOpen && <PayModal run={run} total={total} count={lines.length} today={today} onClose={() => setPayOpen(false)} />}
 
       <ConfirmDialog open={confirm === "recalc"} title="¿Recalcular desde las ventas?" confirmLabel="Recalcular" onClose={() => setConfirm(null)}
-        text="Se vuelven a leer las ventas del período y se actualizan ventas, comisión y propinas de cada especialista. El sueldo base, los bonos y los descuentos que escribiste se conservan."
+        text={`Se vuelven a leer las ventas del período y se actualizan ventas, comisión${social ? ", SFS y AFP" : ""} y propinas de cada especialista. El sueldo base, los bonos y los descuentos que escribiste se conservan.`}
         onConfirm={() => act(() => recalculatePayroll(run.id), "Nómina recalculada")} />
       <ConfirmDialog open={confirm === "reopen"} title="¿Reabrir esta nómina?" confirmLabel="Reabrir" onClose={() => setConfirm(null)}
         text="Volverá a ser un borrador: podrás editar montos y recalcular, y después marcarla como pagada otra vez. Queda registrado en Auditoría."
@@ -171,13 +182,18 @@ function LineModal({ run, line, draft, onClose }: { run: PayrollRun; line: Payro
   const [bonus, setBonus] = useState(line.bonus);
   const [ded, setDed] = useState(line.deductions);
   const [notes, setNotes] = useState(line.notes ?? "");
+  const [tss, setTss] = useState(line.withhold_tss);
   const [err, setErr] = useState<string | null>(null);
-  const net = netOf({ base_salary: base, commission: line.commission, tips: line.tips, bonus, deductions: ded });
+  const social = hasSocial(run);
+  // En borrador se ve en vivo lo que se va a retener con el sueldo base escrito; en una nómina pagada, lo que quedó guardado.
+  const live = socialDeductions({ base_salary: base, commission: line.commission, sfsPct: run.sfs_pct, afpPct: run.afp_pct, withhold: social && tss });
+  const sfs = draft ? live.sfs : line.sfs, afp = draft ? live.afp : line.afp;
+  const net = netOf({ base_salary: base, commission: line.commission, tips: line.tips, bonus, deductions: ded, sfs, afp });
 
   function save() {
     setErr(null);
     start(async () => {
-      const r = await updatePayrollLine(line.id, run.id, { base_salary: base, bonus, deductions: ded, notes });
+      const r = await updatePayrollLine(line.id, run.id, { base_salary: base, bonus, deductions: ded, notes, withhold_tss: social ? tss : undefined });
       if (!r.ok) return setErr(r.error);
       toast("Volante guardado"); onClose(); router.refresh();
     });
@@ -196,6 +212,19 @@ function LineModal({ run, line, draft, onClose }: { run: PayrollRun; line: Payro
         <div className={u.field}><label htmlFor="pl-ded">Descuentos (RD$)</label><NumInput id="pl-ded" min={0} value={ded} emptyValue={0} disabled={!draft} onValue={(v) => setDed(v ?? 0)} />
           <span className={u.hint}>Adelantos, faltas, tardanzas, préstamos…</span></div>
         <div className={u.field}><label htmlFor="pl-notes">Nota (sale en el volante)</label><input id="pl-notes" value={notes} maxLength={300} disabled={!draft} onChange={(e) => setNotes(e.target.value)} /></div>
+        {social && (
+          <div className={u.span2}>
+            <label style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+              <input id="pl-tss" type="checkbox" checked={tss} disabled={!draft} onChange={(e) => setTss(e.target.checked)} style={{ marginTop: 4 }} />
+              <span>Descontarle el seguro de salud (SFS) y el AFP<br /><span className={u.hint}>Quítalo solo en esta nómina si esta persona no cotiza.</span></span>
+            </label>
+            <p className={u.sub} style={{ marginTop: 6 }} aria-live="polite">
+              {tss || !draft
+                ? <>Salario para el cálculo (sueldo base + comisión): <strong>{money(live.taxable)}</strong> · SFS {run.sfs_pct} %: <strong>−{money(sfs)}</strong> · AFP {run.afp_pct} %: <strong>−{money(afp)}</strong></>
+                : "No se le descuenta SFS ni AFP en esta nómina."}
+            </p>
+          </div>
+        )}
         <div className={u.span2}><p style={{ fontSize: "1.1rem" }}>Neto a pagar: <strong>{money(net)}</strong></p>
           {net < 0 && <Alert>Los descuentos superan lo que le corresponde.</Alert>}</div>
 

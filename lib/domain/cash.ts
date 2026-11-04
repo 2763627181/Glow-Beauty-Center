@@ -95,10 +95,12 @@ export function suggestTenders(pending: number): number[] {
 }
 
 /* ───────── Caja: efectivo esperado y diferencia ───────── */
-export type CashTotals = { opening: number; cash_in: number; cash_refunds: number; entradas: number; salidas: number; expected: number };
+/** `salidas` son solo las salidas EN EFECTIVO (las que bajan la gaveta); `salidas_otros`, las pagadas con transferencia u otro método (no tocan la gaveta). */
+export type CashTotals = { opening: number; cash_in: number; cash_refunds: number; entradas: number; salidas: number; salidas_otros: number; expected: number };
 
-/** Fondo inicial + efectivo cobrado − efectivo reembolsado + entradas − salidas. (El vuelto ya no está en lo cobrado.) */
-export const expectedCash = (t: Omit<CashTotals, "expected">) => fromCents(toCents(t.opening) + toCents(t.cash_in) - toCents(t.cash_refunds) + toCents(t.entradas) - toCents(t.salidas));
+/** Fondo inicial + efectivo cobrado − efectivo reembolsado + entradas − salidas en efectivo. (El vuelto ya no está en lo cobrado; lo pagado por transferencia no sale de la caja.) */
+export const expectedCash = (t: Pick<CashTotals, "opening" | "cash_in" | "cash_refunds" | "entradas" | "salidas">) =>
+  fromCents(toCents(t.opening) + toCents(t.cash_in) - toCents(t.cash_refunds) + toCents(t.entradas) - toCents(t.salidas));
 /** Positivo = sobra efectivo; negativo = falta. */
 export const cashDifference = (counted: number, expected: number) => fromCents(toCents(counted) - toCents(expected));
 
@@ -137,18 +139,28 @@ export function splitProduction(r: Pick<ProductionRow, "production" | "earned" |
 
 /* ───────── Movimientos de caja ───────── */
 export type MoveKind = "entrada" | "salida";
-export type MoveCategory = "pago_especialista" | "propina" | "compra" | "gasto" | "retiro" | "aporte" | "otro";
+export type MoveCategory = "pago_especialista" | "propina" | "prestamo" | "luz" | "agua" | "alquiler" | "internet" | "impuestos" | "compra" | "gasto" | "retiro" | "aporte" | "otro";
 export const MOVE_LABEL: Record<MoveCategory, string> = {
-  pago_especialista: "Pago a especialista", propina: "Entrega de propina", compra: "Compra de materiales o productos", gasto: "Gasto del salón",
+  pago_especialista: "Pago a especialista", propina: "Entrega de propina", prestamo: "Pago de préstamo", luz: "Luz", agua: "Agua", alquiler: "Alquiler del local",
+  internet: "Internet y teléfono", impuestos: "Impuestos y seguridad social", compra: "Compra de materiales o productos", gasto: "Gasto del salón",
   retiro: "Retiro de dinero", aporte: "Dinero que se agrega a la caja", otro: "Otro",
 };
 export const MOVE_HINT: Partial<Record<MoveCategory, string>> = {
   pago_especialista: "Lo que se le entrega a una especialista de su producción o como adelanto.",
   propina: "Propinas que se le entregan en efectivo.",
+  prestamo: "Cuota o pago del préstamo del negocio.",
+  luz: "Factura de la luz del local.",
+  impuestos: "DGII, TSS (SFS y AFP) y otros pagos de ley.",
   retiro: "Dinero que sacan el dueño o la gerencia de la caja.",
   aporte: "Dinero que se mete a la caja (por ejemplo, más sencillo para dar vuelto).",
 };
-export const OUT_CATEGORIES: MoveCategory[] = ["pago_especialista", "propina", "compra", "gasto", "retiro", "otro"];
+/** Las salidas se muestran agrupadas para que la lista, que ya es larga, se lea fácil. */
+export const OUT_GROUPS: { label: string; items: MoveCategory[] }[] = [
+  { label: "Personal", items: ["pago_especialista", "propina"] },
+  { label: "Gastos del negocio", items: ["prestamo", "luz", "agua", "alquiler", "internet", "impuestos", "compra", "gasto"] },
+  { label: "Otros", items: ["retiro", "otro"] },
+];
+export const OUT_CATEGORIES: MoveCategory[] = OUT_GROUPS.flatMap((g) => g.items);
 export const IN_CATEGORIES: MoveCategory[] = ["aporte", "otro"];
 export const categoriesFor = (kind: MoveKind) => (kind === "salida" ? OUT_CATEGORIES : IN_CATEGORIES);
 export const needsEmployee = (c: MoveCategory) => c === "pago_especialista" || c === "propina";
@@ -167,6 +179,8 @@ export type CashPayment = {
 };
 export type CashMovement = {
   id: string; at: string; kind: MoveKind; category: MoveCategory; amount: number; description: string | null;
+  /** Cómo se pagó (clave y nombre del método). Solo lo pagado en efectivo sale de la gaveta. */
+  method: string; method_label: string; is_cash: boolean;
   employee_id: string | null; employee_name: string | null; by: string | null; voided_at: string | null; void_reason: string | null;
 };
 export type CashReport = {
@@ -193,15 +207,17 @@ export function parseCashReport(raw: unknown): CashReport {
       opening_note: s.opening_note ?? null, closed_at: s.closed_at ?? null, closed_by: s.closed_by ?? null, expected_cash: opt(s.expected_cash),
       counted_cash: opt(s.counted_cash), difference: opt(s.difference), closing_note: s.closing_note ?? null,
     },
-    totals: { opening: num(t.opening), cash_in: num(t.cash_in), cash_refunds: num(t.cash_refunds), entradas: num(t.entradas), salidas: num(t.salidas), expected: num(t.expected) },
+    totals: { opening: num(t.opening), cash_in: num(t.cash_in), cash_refunds: num(t.cash_refunds), entradas: num(t.entradas), salidas: num(t.salidas), salidas_otros: num(t.salidas_otros), expected: num(t.expected) },
     methods: list(r.methods).map((m) => ({ method: m.method, label: m.label, is_cash: !!m.is_cash, count: num(m.count), total: num(m.total), refunded: num(m.refunded) })),
     payments: list(r.payments).map((p) => ({
       id: p.id, paid_at: p.paid_at, refunded_at: p.refunded_at ?? null, status: p.status, method: p.method, label: p.label, is_cash: !!p.is_cash, amount: num(p.amount),
       tendered: opt(p.tendered), reference: p.reference ?? null, sale_id: p.sale_id ?? null, sale_number: p.sale_number ?? null, appointment_id: p.appointment_id ?? null,
       client: p.client ?? null, by: p.by ?? null, paid_in_turn: !!p.paid_in_turn, refunded_in_turn: !!p.refunded_in_turn,
     })),
+    // Los cierres guardados antes de las salidas con método no traen «method»: todo era efectivo.
     movements: list(r.movements).map((m) => ({
-      id: m.id, at: m.at, kind: m.kind, category: m.category, amount: num(m.amount), description: m.description ?? null, employee_id: m.employee_id ?? null,
+      id: m.id, at: m.at, kind: m.kind, category: m.category, amount: num(m.amount), description: m.description ?? null,
+      method: m.method ?? "efectivo", method_label: m.method_label ?? "Efectivo", is_cash: m.is_cash ?? true, employee_id: m.employee_id ?? null,
       employee_name: m.employee_name ?? null, by: m.by ?? null, voided_at: m.voided_at ?? null, void_reason: m.void_reason ?? null,
     })),
     production: list(r.production).map((p) => ({
@@ -232,11 +248,24 @@ export function buildTimeline(r: Pick<CashReport, "payments" | "movements">): Ti
   return rows.sort((a, b) => +new Date(b.at) - +new Date(a.at) || a.key.localeCompare(b.key));
 }
 
-/** Efecto de una fila en el efectivo de la caja (positivo entra, negativo sale, 0 no la toca: tarjeta, transferencia o movimiento anulado). */
+/** Efecto de una fila en el efectivo de la caja (positivo entra, negativo sale, 0 no la toca: tarjeta, transferencia, salida pagada por transferencia o movimiento anulado). */
 export function cashEffect(row: TimelineRow): number {
   if (row.type === "cobro") return row.payment.is_cash ? row.payment.amount : 0;
   if (row.type === "reembolso") return row.payment.is_cash ? -row.payment.amount : 0;
   const m = row.movement;
-  if (m.voided_at) return 0;
+  if (m.voided_at || !m.is_cash) return 0;
   return m.kind === "entrada" ? m.amount : -m.amount;
+}
+
+/** Salidas pagadas con un método que no es efectivo (transferencia…), sumadas por método. No salen de la gaveta; el dueño las ve aparte. */
+export type OtherOutflow = { method: string; label: string; total: number };
+export function otherOutflows(movements: Pick<CashMovement, "kind" | "amount" | "is_cash" | "method" | "method_label" | "voided_at">[]): OtherOutflow[] {
+  const by = new Map<string, { method: string; label: string; cents: number }>();
+  for (const m of movements) {
+    if (m.kind !== "salida" || m.is_cash || m.voided_at) continue;
+    const cur = by.get(m.method) ?? { method: m.method, label: m.method_label, cents: 0 };
+    cur.cents += toCents(m.amount);
+    by.set(m.method, cur);
+  }
+  return [...by.values()].map((x) => ({ method: x.method, label: x.label, total: fromCents(x.cents) }));
 }

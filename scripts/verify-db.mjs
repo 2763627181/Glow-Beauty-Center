@@ -981,6 +981,127 @@ try {
   await q("select close_cash_session($1)", [Number((await q("select cash_session_report($1) r", [sesId])).rows[0].r.totals.expected)]);
   await expectErr("método: un cobro dentro de una caja ya cerrada no se puede cambiar", "select change_payment_method($1, 'tarjeta')", [otroPago], "payment_in_closed_cash");
 
+  /* ───────── salidas de dinero con método de pago (efectivo o transferencia) y gastos del negocio ───────── */
+  console.log("\n— Salidas de dinero: efectivo o transferencia —");
+  await asAdmin();
+  await q("delete from cash_movements");
+  await q("delete from cash_sessions");
+  await asUser(uRecep);
+  const sM = (await q("select open_cash_session(1000, 'Salidas con método') r")).rows[0].r;
+  const totalsOf = async (id) => (await report(id)).totals;
+  // sin decir el método es efectivo (el código anterior, que no lo manda, sigue funcionando)
+  const luz = (await q("select add_cash_movement('salida', 'luz', 300, 'Luz de octubre') r")).rows[0].r;
+  check("salida sin decir el método: es efectivo y baja el efectivo que debe haber", Number(luz.expected) === 700 && (await q("select method from cash_movements where id=$1", [luz.id])).rows[0].method === "efectivo");
+  // préstamo por transferencia: mucho más de lo que hay en la gaveta y no baja el efectivo
+  const prest = (await q("select add_cash_movement('salida', 'prestamo', 50000, 'Cuota 4 del préstamo', null, 'transferencia') r")).rows[0].r;
+  check("salida por transferencia: aunque sea mucho mayor que el efectivo de la caja, se anota y NO baja el efectivo", Number(prest.expected) === 700 && await expectedNow(sM.id) === 700);
+  let tt = await totalsOf(sM.id);
+  check("totales: «salidas» es solo efectivo (300) y «salidas_otros» lo pagado por transferencia (50,000)", Number(tt.salidas) === 300 && Number(tt.salidas_otros) === 50000 && Number(tt.expected) === 700);
+  const repM = await report(sM.id);
+  const mvP = repM.movements.find((m) => m.id === prest.id);
+  check("reporte: cada movimiento dice cómo se pagó", mvP.method === "transferencia" && mvP.method_label === "Transferencia" && mvP.is_cash === false && repM.movements.find((m) => m.id === luz.id).is_cash === true);
+  await expectErr("salida en efectivo mayor al efectivo de la caja: se sigue rechazando", "select add_cash_movement('salida', 'alquiler', 700.01)", [], "insufficient_cash");
+  await expectErr("salida en efectivo diciendo el método: igual se rechaza", "select add_cash_movement('salida', 'alquiler', 700.01, null, null, 'efectivo')", [], "insufficient_cash");
+  const alq = (await q("select add_cash_movement('salida', 'alquiler', 700.01, 'Alquiler del local', null, 'transferencia') r")).rows[0].r;
+  check("la misma cantidad pagada por transferencia sí se anota (no toca la gaveta)", Number(alq.expected) === 700);
+  await expectErr("método que no existe se rechaza", "select add_cash_movement('salida', 'luz', 10, null, null, 'metodo_falso')", [], "invalid_method");
+  await asAdmin();
+  await q("update payment_methods set active = false where key = 'tarjeta'");
+  await asUser(uRecep);
+  await expectErr("método desactivado se rechaza", "select add_cash_movement('salida', 'luz', 10, null, null, 'tarjeta')", [], "invalid_method");
+  await asAdmin();
+  await q("update payment_methods set active = true where key = 'tarjeta'");
+  await asUser(uRecep);
+  await expectErr("una entrada solo puede ser en efectivo", "select add_cash_movement('entrada', 'aporte', 10, null, null, 'transferencia')", [], "invalid_method");
+  await expectErr("préstamo, luz… no son categorías de entrada", "select add_cash_movement('entrada', 'prestamo', 10)", [], "invalid_category");
+  for (const cat of ["agua", "internet", "impuestos"]) await q("select add_cash_movement('salida', $1, 10, null, null, 'transferencia')", [cat]);
+  check("categorías nuevas: agua, internet e impuestos se registran sin pedir detalle", (await q("select count(*) c from cash_movements where session_id=$1 and category in ('agua','internet','impuestos')", [sM.id])).rows[0].c === "3");
+  await expectErr("pago a especialista por transferencia: sigue exigiendo elegirla", "select add_cash_movement('salida', 'pago_especialista', 100, null, null, 'transferencia')", [], "employee_required");
+  const pagoT = (await q("select add_cash_movement('salida', 'pago_especialista', 800, 'Producción', $1, 'transferencia') r", [ana])).rows[0].r;
+  check("pago a especialista por transferencia: cuenta como entregado y no baja la caja", Number(pagoT.expected) === 700 && Number((await report(sM.id)).production.find((p) => p.employee_id === ana).paid_out) === 800);
+  // dentro de la base
+  await asAdmin();
+  const leg = (await q("insert into cash_movements (session_id, kind, category, amount) values ($1, 'salida', 'gasto', 5) returning id, method", [sM.id])).rows[0];
+  check("un movimiento que no dice el método (como los de antes) queda como efectivo", leg.method === "efectivo");
+  await q("delete from cash_movements where id=$1", [leg.id]);
+  await expectErr("la base impide una categoría de salida en una entrada", "insert into cash_movements (session_id, kind, category, amount) values ($1, 'entrada', 'prestamo', 5)", [sM.id], "cash_movements_category_ck");
+  await expectErr("el método de un movimiento tiene que existir", "insert into cash_movements (session_id, kind, category, amount, method) values ($1, 'salida', 'gasto', 5, 'inventado')", [sM.id], "cash_movements_method_fkey");
+  await expectErr("el método de un movimiento no se cambia después", "update cash_movements set method = 'tarjeta' where id=$1", [luz.id], "cash_movement_locked");
+  check("las salidas quedan en Auditoría con su método", (await q("select after_data->>'method' m from audit_logs where entity='cash_movements' and entity_id=$1 and action='insert'", [prest.id])).rows[0]?.m === "transferencia");
+  // permisos
+  await asUser(uSpec);
+  await expectErr("el especialista NO registra salidas", "select add_cash_movement('salida', 'luz', 10, null, null, 'transferencia')", [], "forbidden");
+  await asAnon();
+  await expectErr("anon NO puede registrar salidas", "select add_cash_movement('salida', 'luz', 10)", [], "permission denied");
+  // anular
+  await asUser(uRecep);
+  await expectErr("anular una salida: recepción NO puede", "select void_cash_movement($1, 'x')", [prest.id], "forbidden");
+  await asUser(uManager);
+  const vP = (await q("select void_cash_movement($1, 'Se pagó otro día') r", [prest.id])).rows[0].r;
+  check("anular una salida pagada por transferencia no cambia el efectivo de la caja", Number(vP.expected) === 700 && await expectedNow(sM.id) === 700);
+  tt = await totalsOf(sM.id);
+  check("totales: lo anulado ya no cuenta en «salidas_otros»", Math.abs(Number(tt.salidas_otros) - 1530.01) < 0.005, "salidas_otros " + tt.salidas_otros); // 700.01 + 10 + 10 + 10 + 800
+  const vL = (await q("select void_cash_movement($1, 'Se pagó con tarjeta') r", [luz.id])).rows[0].r;
+  check("anular una salida en efectivo devuelve el dinero a la caja", Number(vL.expected) === 1000 && await expectedNow(sM.id) === 1000);
+  // cierre: lo pagado por transferencia no entra al cuadre y la foto lo guarda
+  await asUser(uRecep);
+  const clM = (await q("select close_cash_session(1000) r")).rows[0].r;
+  check("cierre: el efectivo esperado no cuenta lo pagado por transferencia (cuadra exacto)", Number(clM.expected) === 1000 && Number(clM.difference) === 0);
+  const snapM = await report(sM.id);
+  check("cierre: la foto guarda lo pagado aparte y cómo se pagó cada movimiento", Math.abs(Number(snapM.totals.salidas_otros) - 1530.01) < 0.005 && snapM.movements.length >= 7 && snapM.movements.every((m) => typeof m.method === "string" && typeof m.is_cash === "boolean"));
+  // la migración se puede volver a ejecutar y la función sigue sirviendo
+  await asAdmin();
+  await q(readFileSync(new URL("20261104000022_salidas_con_metodo.sql", MIGRATIONS_DIR), "utf8"));
+  await asUser(uRecep);
+  const sM2 = (await q("select open_cash_session(500) r")).rows[0].r;
+  const aguaRe = (await q("select add_cash_movement('salida', 'agua', 50) r")).rows[0].r;
+  check("migración 22: se puede volver a ejecutar y registrar salidas sigue funcionando", Number(aguaRe.expected) === 450 && await expectedNow(sM2.id) === 450);
+  await q("select close_cash_session(450)");
+
+  /* ───────── nómina: seguro de salud (SFS 3.04 %) y AFP (2.87 %) ───────── */
+  console.log("\n— Nómina: SFS y AFP —");
+  await asAdmin();
+  const empNew = (await q("insert into employees (full_name) values ('Con SFS') returning tss_withholding")).rows[0];
+  check("especialista nueva: por defecto se le descuentan SFS y AFP", empNew.tss_withholding === true);
+  await asAnon();
+  await expectErr("SFS y AFP: la página pública NO lee la casilla de la ficha", "select tss_withholding from employees", [], "permission denied");
+  await asAdmin();
+  const runL = (await q("insert into payroll_runs (title, period_start, period_end) values ('Hecha como antes','2026-07-01','2026-07-15') returning id, sfs_pct, afp_pct")).rows[0];
+  check("nómina hecha como antes (sin porcentajes): SFS y AFP en 0", Number(runL.sfs_pct) === 0 && Number(runL.afp_pct) === 0);
+  const lOld = (await q("insert into payroll_lines (run_id, employee_id, employee_name, period_start, period_end, base_salary) values ($1,$2,'Antes','2026-07-01','2026-07-15',7000) returning net, sfs, afp, withhold_tss", [runL.id, ana])).rows[0];
+  check("volante hecho como antes: sin retenciones y con el mismo neto", Number(lOld.net) === 7000 && Number(lOld.sfs) === 0 && Number(lOld.afp) === 0 && lOld.withhold_tss === false);
+  const runN = (await q("insert into payroll_runs (title, period_start, period_end, sfs_pct, afp_pct) values ('Nueva con SFS y AFP','2026-08-01','2026-08-15',3.04,2.87) returning id, sfs_pct, afp_pct")).rows[0];
+  check("nómina nueva: guarda los porcentajes con que se hizo", Number(runN.sfs_pct) === 3.04 && Number(runN.afp_pct) === 2.87);
+  const lN = (await q("insert into payroll_lines (run_id, employee_id, employee_name, period_start, period_end, base_salary, withhold_tss, sfs, afp) values ($1,$2,'Quincena de 7,000','2026-08-01','2026-08-15',7000,true,212.80,200.90) returning id, net", [runN.id, ana])).rows[0];
+  check("neto de una quincena de 7,000 con SFS 212.80 y AFP 200.90 = 6,586.30", Number(lN.net) === 6586.3, "neto " + lN.net);
+  const lN2 = (await q("insert into payroll_lines (run_id, employee_id, employee_name, period_start, period_end, commission, tips, base_salary, bonus, deductions, withhold_tss, sfs, afp) values ($1,$2,'Con todo','2026-08-01','2026-08-15',1234.56,300,7000,500,100,true,250.33,236.33) returning id, net", [runN.id, carla])).rows[0];
+  check("neto = base + comisión + propinas + bonos − descuentos − SFS − AFP", Number(lN2.net) === 8447.9, "neto " + lN2.net);
+  await expectErr("SFS no puede ser negativo", "update payroll_lines set sfs = -1 where id=$1", [lN.id], "payroll_lines_sfs_check");
+  await expectErr("AFP no puede ser negativo", "update payroll_lines set afp = -1 where id=$1", [lN.id], "payroll_lines_afp_check");
+  await expectErr("el porcentaje de SFS es de 0 a 100", "update payroll_runs set sfs_pct = 101 where id=$1", [runN.id], "payroll_runs_sfs_pct_check");
+  await expectErr("el porcentaje de AFP es de 0 a 100", "update payroll_runs set afp_pct = -1 where id=$1", [runN.id], "payroll_runs_afp_pct_check");
+  await q("update payroll_runs set status='pagada', paid_on='2026-08-16', paid_method='Transferencia' where id=$1", [runN.id]);
+  await expectErr("nómina pagada: SFS y AFP tampoco se tocan", "update payroll_lines set sfs = 1 where id=$1", [lN.id], "payroll_paid");
+  check("nómina pagada: el neto guardado no cambia", Number((await q("select net from payroll_lines where id=$1", [lN.id])).rows[0].net) === 6586.3);
+  await q("update payroll_runs set status='borrador', paid_on=null, paid_method=null where id=$1", [runN.id]);
+  await q("update payroll_lines set sfs = 200, afp = 150 where id=$1", [lN.id]);
+  check("nómina reabierta: SFS y AFP se corrigen y el neto se recalcula solo", Number((await q("select net from payroll_lines where id=$1", [lN.id])).rows[0].net) === 6650);
+  await asUser(uRecep);
+  check("SFS y AFP: recepción NO ve los volantes", (await q("select count(*) from payroll_lines")).rows[0].count === "0");
+  await asUser(uManager);
+  check("SFS y AFP: el gerente ve lo retenido", Math.abs(Number((await q("select sum(sfs) s from payroll_lines where run_id=$1", [runN.id])).rows[0].s) - 450.33) < 0.005);
+  // la migración sobre una base que todavía tiene el neto viejo (sin SFS ni AFP): lo ya registrado conserva su neto
+  await asAdmin();
+  await q("alter table payroll_lines drop column net");
+  await q("alter table payroll_lines add column net numeric(12,2) generated always as (base_salary + commission + tips + bonus - deductions) stored");
+  const netosAntes = (await q("select id, net from payroll_lines where sfs = 0 and afp = 0 order by id")).rows;
+  await q(readFileSync(new URL("20261104000023_nomina_sfs_afp.sql", MIGRATIONS_DIR), "utf8"));
+  const netosDespues = (await q("select id, net from payroll_lines where sfs = 0 and afp = 0 order by id")).rows;
+  check("migración 23: los volantes ya registrados conservan su neto al cambiar la fórmula", netosAntes.length >= 3 && JSON.stringify(netosAntes) === JSON.stringify(netosDespues), `${netosAntes.length} volantes`);
+  check("migración 23: y desde entonces el neto resta SFS y AFP", Number((await q("select net from payroll_lines where id=$1", [lN2.id])).rows[0].net) === 8447.9 && Number((await q("select net from payroll_lines where id=$1", [lN.id])).rows[0].net) === 6650);
+  await q(readFileSync(new URL("20261104000023_nomina_sfs_afp.sql", MIGRATIONS_DIR), "utf8"));
+  check("migración 23: se puede volver a ejecutar sin perder datos", Number((await q("select net from payroll_lines where id=$1", [lN2.id])).rows[0].net) === 8447.9);
+
 } catch (e) {
   console.error("ERROR inesperado:", e.message);
   fails++;

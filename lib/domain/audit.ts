@@ -25,6 +25,7 @@ const FIELD_LABEL: Record<string, string> = {
   period_start: "desde", period_end: "hasta", parallel: "al mismo tiempo que el anterior", team_id: "equipo", birth_month: "mes de cumpleaños", birth_day: "día de cumpleaños", employee_number: "número", unit: "unidad", expected_services_per_unit: "servicios que rinde", received_on: "fecha de entrada", depleted_on: "fecha de agotado", supplier: "proveedor", unit_cost: "costo por unidad",
   tendered: "efectivo recibido", refunded_at: "reembolsado", kind: "tipo", opening_amount: "fondo inicial", is_cash: "es efectivo", void_reason: "motivo de anulación",
   counted_cash: "efectivo contado", expected_cash: "efectivo esperado", difference: "diferencia", closed_at: "cerrada",
+  sfs: "SFS (seguro de salud)", afp: "AFP (pensión)", withhold_tss: "descuenta SFS y AFP", tss_withholding: "descuenta SFS y AFP", sfs_pct: "SFS %", afp_pct: "AFP %",
 };
 const IGNORE = new Set(["updated_at", "created_at", "id", "phone_normalized"]);
 

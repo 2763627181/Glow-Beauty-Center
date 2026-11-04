@@ -171,9 +171,10 @@ test("el documento vacío también se exporta (Excel y PDF) con el mensaje de «
 });
 
 /* ───────────── Nómina ───────────── */
-const run: PayrollRun = { id: "r1", run_number: "NOM-0007", title: "Quincena 1–15 de octubre 2026", period_start: "2026-10-01", period_end: "2026-10-15", status: "pagada", only_paid: true, include_tips: true, notes: "Pagada por transferencia", paid_on: "2026-10-16", paid_method: "Transferencia", paid_reference: "TR-889", paid_reason: undefined, created_at: "2026-10-16T12:00:00Z" } as unknown as PayrollRun;
+const run: PayrollRun = { id: "r1", run_number: "NOM-0007", title: "Quincena 1–15 de octubre 2026", period_start: "2026-10-01", period_end: "2026-10-15", status: "pagada", only_paid: true, include_tips: true, notes: "Pagada por transferencia", paid_on: "2026-10-16", paid_method: "Transferencia", paid_reference: "TR-889", paid_reason: undefined, created_at: "2026-10-16T12:00:00Z", sfs_pct: 0, afp_pct: 0 } as unknown as PayrollRun;
 const pline = (o: Partial<PayrollLine> & { employee_name: string }): PayrollLine => ({
-  id: o.employee_name, run_id: "r1", employee_id: o.employee_name, services_count: 0, sales_total: 0, commission: 0, tips: 0, base_salary: 0, bonus: 0, deductions: 0, net: 0, notes: null, detail: [], ...o,
+  id: o.employee_name, run_id: "r1", employee_id: o.employee_name, services_count: 0, sales_total: 0, commission: 0, tips: 0, base_salary: 0, bonus: 0, deductions: 0, net: 0, notes: null, detail: [],
+  withhold_tss: false, sfs: 0, afp: 0, ...o,
 });
 const plines: PayrollLine[] = [
   pline({ employee_name: "Santa Antigua", services_count: 2, sales_total: 4600, commission: 1840, tips: 300, base_salary: 5000, bonus: 500, deductions: 1000.25, net: 6639.75, notes: "Adelanto del día 5",
@@ -218,4 +219,56 @@ test("volante de pago: conceptos que suman el neto y las ventas de la especialis
   assert.ok(buildPdf(doc).length > 3000);
   const empty = paySlipDoc(run, plines[1], ctx);
   assert.equal(sumColumn(empty.sections[0], "monto"), 1400);
+});
+
+/* Nómina con retenciones de ley: SFS 3.04 % y AFP 2.87 % sobre sueldo base + comisión */
+const runSocial = { ...run, sfs_pct: 3.04, afp_pct: 2.87 } as PayrollRun;
+const slines: PayrollLine[] = [
+  // base 5,000 + comisión 1,840 = 6,840 → SFS 207.94, AFP 196.31; neto = 5,000 + 1,840 + 300 + 500 − 1,000.25 − 207.94 − 196.31 = 6,235.50
+  pline({ ...plines[0], withhold_tss: true, sfs: 207.94, afp: 196.31, net: 6235.5 }),
+  pline({ employee_name: "Dania Cruz", base_salary: 7000, withhold_tss: true, sfs: 212.8, afp: 200.9, net: 6586.3 }),
+  pline({ employee_name: "Sin cotizar", base_salary: 3000, withhold_tss: false, net: 3000 }),
+];
+
+test("nómina con SFS y AFP: columnas, retenciones y neto salen en el Excel, el CSV y el PDF", async () => {
+  const doc = payrollDoc(runSocial, slines, ctx);
+  const total = 6235.5 + 6586.3 + 3000;
+  assert.equal(doc.kpis[0].value, Math.round(total * 100) / 100); // total a pagar = suma de netos (ya sin SFS ni AFP)
+  assert.ok(doc.kpis.some((k) => k.label === "SFS retenido" && k.value === 420.74)); // 207.94 + 212.8
+  assert.ok(doc.kpis.some((k) => k.label === "AFP retenido" && k.value === 397.21)); // 196.31 + 200.9
+  assert.deepEqual(doc.sections[0].columns.map((c) => c.key).slice(7, 10), ["desc", "sfs", "afp"]);
+  const r2 = (n: number) => Math.round(n * 100) / 100; // las sumas con decimales en JavaScript traen basura de punto flotante
+  assert.equal(r2(sumColumn(doc.sections[0], "sfs")), 420.74);
+  assert.equal(r2(sumColumn(doc.sections[0], "afp")), 397.21);
+  assert.equal(r2(sumColumn(doc.sections[0], "neto")), 15821.8);
+  assert.ok(doc.filters.some(([k, v]) => k === "Retenciones de ley" && v.includes("3.04") && v.includes("2.87")));
+  assert.ok(doc.sections[0].subtitle!.includes("SFS y AFP"));
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load((await buildXlsx(doc)) as unknown as ArrayBuffer);
+  const ws = wb.getWorksheet("Nómina")!;
+  assert.equal(ws.getCell("H4").value, "Descuentos");
+  assert.equal(ws.getCell("I4").value, "SFS");
+  assert.equal(ws.getCell("J4").value, "AFP");
+  assert.equal(ws.getCell("I5").value, 207.94);
+  assert.match(buildCsv(doc), /SFS/);
+  assert.ok(buildPdf(doc).length > 3000);
+});
+
+test("nómina anterior (sin porcentajes): no aparecen columnas de SFS ni AFP", () => {
+  const doc = payrollDoc(run, plines, ctx);
+  assert.ok(!doc.sections[0].columns.some((c) => c.key === "sfs" || c.key === "afp"));
+  assert.ok(!doc.kpis.some((k) => /SFS|AFP/.test(k.label)));
+  assert.ok(!doc.filters.some(([k]) => k === "Retenciones de ley"));
+  assert.ok(!paySlipDoc(run, plines[0], ctx).sections[0].rows.some((r) => /SFS|AFP/.test(String(r.concepto))));
+});
+
+test("volante con SFS y AFP: los conceptos (con las retenciones en negativo) suman el neto a pagar", () => {
+  const doc = paySlipDoc(runSocial, slines[1], ctx);
+  const rows = doc.sections[0].rows;
+  assert.ok(rows.some((r) => /Seguro familiar de salud, SFS \(3\.04 % de .*7,000/.test(String(r.concepto)) && r.monto === -212.8));
+  assert.ok(rows.some((r) => /AFP \(2\.87 % de .*7,000/.test(String(r.concepto)) && r.monto === -200.9));
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  assert.equal(r2(sumColumn(doc.sections[0], "monto")), 6586.3); // 7,000 − 212.80 − 200.90
+  assert.ok(doc.kpis.some((k) => k.label === "SFS + AFP" && k.value === 413.7));
+  assert.equal(r2(sumColumn(paySlipDoc(runSocial, slines[0], ctx).sections[0], "monto")), 6235.5);
 });

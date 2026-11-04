@@ -57,6 +57,7 @@ export function CloseCashModal({ totals, methods, onClose }: { totals: CashTotal
           <div><strong>Total cobrado en el turno (todos los métodos)</strong><strong>{money(col.total)}</strong></div>
         </div>
         <p className={u.hint}>Para cuadrar la gaveta solo cuenta el efectivo; las transferencias y la tarjeta se verifican en el banco o en el datáfono.</p>
+        {totals.salidas_otros > 0 && <p className={u.hint}>En el turno también se pagaron <strong>{money(totals.salidas_otros)}</strong> con transferencia u otros métodos (préstamo, luz…). No salen del efectivo, por eso no cambian lo que debería haber en la gaveta.</p>}
 
         <div className={u.field}>
           <label htmlFor="cc-counted">Efectivo que contaste (RD$)</label>
