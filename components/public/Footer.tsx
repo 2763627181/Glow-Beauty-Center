@@ -44,7 +44,7 @@ export function Footer({ settings }: { settings: BusinessSettings }) {
           {b.tiktok && <a href={`https://tiktok.com/@${handle(b.tiktok)}`} target="_blank" rel="noopener">TikTok @{handle(b.tiktok)}</a>}
         </div>
       </div>
-      <p className={`container ${s.copy}`}>© {new Date().getFullYear()} {b.name}</p>
+      <p className={`container ${s.copy}`}>© {new Date().getFullYear()} {b.name} · Hecho por <a href="https://williamsdevs.app" target="_blank" rel="noopener" style={{ color: "inherit", textDecoration: "underline", textUnderlineOffset: "2px" }}>WilliamsDevs</a></p>
     </footer>
   );
 }
